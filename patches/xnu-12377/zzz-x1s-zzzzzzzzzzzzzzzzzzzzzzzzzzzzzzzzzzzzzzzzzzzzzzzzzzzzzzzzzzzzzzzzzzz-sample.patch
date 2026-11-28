@@ -1,0 +1,114 @@
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+index f7387b6..02ac988 100644
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -6943,9 +6943,29 @@ x1s_ps_flush(void)
+ 	}
+ }
+ 
++static char x1s_sample_names[64];
++
+ static int
+ x1s_ps_one(proc_t p, __unused void *arg)
+ {
++	if (x1s_sample_names[0]) {
++		const char *nm = x1s_sample_names;
++		while (*nm) {
++			size_t len = 0;
++			while (nm[len] && nm[len] != ',') {
++				len++;
++			}
++			if (len > 0 && strncmp(p->p_comm, nm, len) == 0) {
++				extern void x1s_sample_task(void *task, const char *name, int pid);
++				x1s_sample_task(proc_task(p), p->p_comm, proc_getpid(p));
++				break;
++			}
++			nm += len;
++			if (*nm == ',') {
++				nm++;
++			}
++		}
++	}
+ 	char item[32];
+ 	int n = snprintf(item, sizeof(item), " %s:%d", p->p_comm, proc_getpid(p));
+ 	if (n > 0) {
+@@ -6977,6 +6997,7 @@ x1s_ps_start(void)
+ 	if (!PE_parse_boot_argn("x1s_ps", &x1s_ps_secs, sizeof(x1s_ps_secs)) || x1s_ps_secs < 5) {
+ 		return;
+ 	}
++	PE_parse_boot_argn("x1s_sample", x1s_sample_names, sizeof(x1s_sample_names) - 1);
+ 	if (kernel_thread_start(x1s_ps_thread, NULL, &th) == KERN_SUCCESS) {
+ 		thread_deallocate(th);
+ 	}
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index c1eaa27..bdc8bbc 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -972,6 +972,67 @@ x1s_user_backtrace(const char *name, int pid, int sig)
+ 	printf("%s\n", buf);
+ }
+ 
++/*
++ * x1s: boot-arg x1s_sample=name: every x1s_ps seconds (bsd/kern/kern_proc.c) each thread of the processes so named,
++ * as "x1s smp:" lines -- the user pc, lr and frame-pointer chain, read out of the task's own map, plus the shared
++ * cache slide -- so that a process that waits for ever can be told what it waits in (`ipsw dyld a2s CACHE ADDR -s
++ * SLIDE`). Bring-up only.
++ */
++void x1s_sample_task(void *task_p, const char *name, int pid);
++void
++x1s_sample_task(void *task_p, const char *name, int pid)
++{
++	task_t task = (task_t)task_p;
++	struct { uint64_t pc, lr, fp; uint64_t tid; } th[24];
++	unsigned n = 0;
++	thread_t thread;
++
++	if (task == TASK_NULL || task == kernel_task) {
++		return;
++	}
++	task_lock(task);
++	queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		struct arm_saved_state *st;
++		if (n >= 24) {
++			break;
++		}
++		st = get_user_regs(thread);
++		if (st == NULL) {
++			continue;
++		}
++		th[n].pc = get_saved_state_pc(st);
++		th[n].lr = get_saved_state_lr(st);
++		th[n].fp = get_saved_state_fp(st);
++		th[n].tid = thread_tid(thread);
++		n++;
++	}
++	uint64_t slide = task->shared_region ? (uint64_t)task->shared_region->sr_slide : 0;
++	vm_map_t map = task->map;
++	vm_map_reference(map);
++	task_unlock(task);
++
++	printf("x1s smp: %s[%d] %u threads, slide 0x%llx\n", name, pid, n, slide);
++	for (unsigned i = 0; i < n; i++) {
++		char buf[400];
++		int k = snprintf(buf, sizeof(buf), "x1s smp: %s[%d] t%llu pc %llx lr %llx fr", name, pid,
++		    th[i].tid, th[i].pc, th[i].lr);
++		uint64_t fp = th[i].fp;
++		for (int d = 0; d < 14 && fp != 0 && k > 0 && k < (int)sizeof(buf) - 24; d++) {
++			uint64_t fr[2];
++			if (vm_map_read_user(map, (vm_map_address_t)fp, fr, sizeof(fr)) != KERN_SUCCESS) {
++				break;
++			}
++			k += snprintf(buf + k, sizeof(buf) - k, " %llx", (unsigned long long)(fr[1] & 0x0000007fffffffffULL));
++			if (fr[0] <= fp) {
++				break;
++			}
++			fp = fr[0];
++		}
++		printf("%s\n", buf);
++	}
++	vm_map_deallocate(map);
++}
++
+ int debug4k_panic_on_exception = 0;
+ kern_return_t
+ exception_triage(
