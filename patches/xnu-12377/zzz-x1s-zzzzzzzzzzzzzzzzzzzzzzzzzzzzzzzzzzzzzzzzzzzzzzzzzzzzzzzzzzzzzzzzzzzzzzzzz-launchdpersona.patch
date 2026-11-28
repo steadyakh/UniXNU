@@ -1,0 +1,46 @@
+diff --git a/bsd/kern/kern_fork.c b/bsd/kern/kern_fork.c
+index 1d8db27..9066d67 100644
+--- a/bsd/kern/kern_fork.c
++++ b/bsd/kern/kern_fork.c
+@@ -99,6 +99,7 @@
+ #include <sys/ulock.h>
+ #if CONFIG_PERSONAS
+ #include <sys/persona.h>
++#include <pexpert/pexpert.h>
+ #endif
+ #include <sys/doc_tombstone.h>
+ #if CONFIG_DTRACE
+@@ -1200,6 +1201,33 @@ forkproc(proc_t parent_proc, cloneproc_flags_t clone_flags)
+ 				goto bad;
+ 			}
+ 		}
++	} else if (proc_getpid(parent_proc) == 1) {
++		/*
++		 * x1s (iOS 27 bring-up, boot-arg x1s_personas=2): what launchd starts goes into the Default persona
++		 * (199, uid 501, made by x1s_personas_init), and its children inherit it. On the phone usermanagerd's boot
++		 * task tells launchd which persona to spawn into; that task does not run in this boot, nothing is in a
++		 * persona, and usermanagerd answers every "personas of the current user" with nothing (containermanagerd:
++		 * "Expected to find at least one persona", installd: "UserManager returned an empty persona list", no
++		 * daemon container, installd aborts, LaunchServices never registers SpringBoard). Credentials are not
++		 * touched (no derive function).
++		 */
++		static int x1s_pers_mode = -1;
++		if (x1s_pers_mode < 0) {
++			int v = 0;
++			PE_parse_boot_argn("x1s_personas", &v, sizeof(v));
++			x1s_pers_mode = v;
++		}
++		if (x1s_pers_mode == 2) {
++			struct persona *persona = persona_lookup(199);
++			if (persona) {
++				error = persona_proc_adopt(child_proc, persona, NULL);
++				if (error != 0) {
++					printf("x1s persona: launchd child could not adopt 199: %d
++", error);
++					error = 0;
++				}
++			}
++		}
+ 	}
+ #endif
+ 
