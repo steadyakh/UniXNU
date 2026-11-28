@@ -1,0 +1,28 @@
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+index 02ac988..6cdbe9f 100644
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -6943,6 +6943,7 @@ x1s_ps_flush(void)
+ 	}
+ }
+ 
++extern uint64_t get_task_cpu_time(task_t);
+ static char x1s_sample_names[64];
+ 
+ static int
+@@ -6966,8 +6967,13 @@ x1s_ps_one(proc_t p, __unused void *arg)
+ 			}
+ 		}
+ 	}
+-	char item[32];
+-	int n = snprintf(item, sizeof(item), " %s:%d", p->p_comm, proc_getpid(p));
++	char item[40];
++	uint64_t x1s_ns = 0;
++	if (proc_task(p) != TASK_NULL) {
++		absolutetime_to_nanoseconds(get_task_cpu_time(proc_task(p)), &x1s_ns);
++	}
++	/* name:pid:CPU milliseconds so far (a process with none is waiting, one with a lot is working or looping) */
++	int n = snprintf(item, sizeof(item), " %s:%d:%llu", p->p_comm, proc_getpid(p), x1s_ns / 1000000);
+ 	if (n > 0) {
+ 		if (x1s_ps_len + n >= 150) {
+ 			x1s_ps_flush();
