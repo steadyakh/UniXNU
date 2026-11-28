@@ -1,0 +1,40 @@
+diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+index 4de1142..c8c5691 100644
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -3830,7 +3830,34 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			IOLog("MiniIOMobileFramebuffer: swap request of %u bytes, expected %u\n", args->structureInputSize, SWAP_SIZE);
+ 			return kIOReturnBadArgument;
+ 		}
+-		fOwner->present((const uint8_t *) args->structureInput);
++		{
++			/*
++			 * x1s: iOS 26 sends 0x588 bytes and iOS 27 0x6e0 (IOMobileFramebufferSwapEnd ->
++			 * IOConnectCallStructMethod(5, swap+0x18, size)), the same fields as iOS 16's 0x46c
++			 * record but 0x48 bytes later after the first 0x50: folded back into that layout here
++			 * (as found by ios-guacamole: SweetFramebuffer.cpp, swap26/swap27). Without it every
++			 * swap reads as "no layers" and nothing reaches the panel.
++			 */
++			const uint8_t * rec = (const uint8_t *) args->structureInput;
++			uint8_t folded[SWAP_SIZE];
++			uint32_t n = args->structureInputSize;
++
++			if (n == 0x588 || n == 0x6e0) {
++				memcpy(folded, rec, 0x50);
++				uint32_t take = n - 0x98 < SWAP_SIZE - 0x50 ? n - 0x98 : SWAP_SIZE - 0x50;
++				memcpy(folded + 0x50, rec + 0x98, take);
++				if (0x50 + take < SWAP_SIZE) {
++					memset(folded + 0x50 + take, 0, SWAP_SIZE - 0x50 - take);
++				}
++				static bool said;
++				if (!said) {
++					said = true;
++					IOLog("x1s fb: swap records of %u bytes folded into the 0x46c layout\n", n);
++				}
++				rec = folded;
++			}
++			fOwner->present(rec);
++		}
+ 		return kIOReturnSuccess;
+ 
+ 	case kFBMethodSwapWait:                         /* in: the swap; returns once it is on the panel */
