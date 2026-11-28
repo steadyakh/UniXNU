@@ -1,0 +1,33 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 6847efd..1a8301e 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -203,7 +203,7 @@ unix_syscall(
+ 		/* stderr of the named processes (os_log text with OS_ACTIVITY_DT_MODE, see kern_exec.c) */
+ 		static int x1s_err_lines;
+ 		if (x1s_names_state == 2 && (code == 4 || code == 397 || code == 121 || code == 412) &&
+-		    (uthread->uu_arg[0] == 2 || uthread->uu_arg[0] == 1) && x1s_err_lines < 900) {
++		    (uthread->uu_arg[0] == 2 || uthread->uu_arg[0] == 1) && x1s_err_lines < 4000) {
+ 			const char *n = x1s_names;
+ 			bool hit = false;
+ 			while (*n && !hit) {
+@@ -248,6 +248,11 @@ unix_syscall(
+ 				}
+ 				if (from == 0 || copyin(from, text, want) == 0) {
+ 					text[want] = 0;
++					/* RedwoodMetal's chatty info lines (traces, constants, blends) would use up the budget */
++					if (strnstr(text, " I TRACE", sizeof(text)) || strnstr(text, " I FUNC", sizeof(text)) ||
++					    strnstr(text, " I PSO blend", sizeof(text))) {
++						goto x1s_skip_err;
++					}
+ 					for (size_t i = 0; i < want; i++) {
+ 						if (text[i] == '\n' || text[i] == '\r') {
+ 							text[i] = ' ';
+@@ -255,6 +260,7 @@ unix_syscall(
+ 					}
+ 					x1s_err_lines++;
+ 					printf("x1s sys: err %s[%d] %s\n", proc->p_comm, pid, text);
++x1s_skip_err:;
+ 				}
+ 			}
+ 		}
