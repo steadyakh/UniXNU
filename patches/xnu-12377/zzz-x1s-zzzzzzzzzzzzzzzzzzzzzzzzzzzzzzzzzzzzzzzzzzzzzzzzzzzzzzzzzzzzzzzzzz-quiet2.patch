@@ -1,0 +1,20 @@
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+index 5c9c791..cb4d26f 100644
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -853,7 +853,6 @@ log_unnest_badness(
+ 	    vm_map_offset_t, s,
+ 	    vm_map_offset_t, e,
+ 	    vm_map_offset_t, lowest_unnestable_addr);
+-#if defined(__x86_64__)
+ 	{
+ 		/* x1s: once per process start this printed twice for every process (bring-up logs are small) */
+ 		static int x1s_unnestlog = -1;
+@@ -865,6 +864,7 @@ log_unnest_badness(
+ 			return;
+ 		}
+ 	}
++#if defined(__x86_64__)
+ 	printf("%s[%d] triggered unnest of range 0x%qx->0x%qx of DYLD shared region in VM map %p. While not abnormal for debuggers, this increases system memory footprint until the target exits.\n", current_proc()->p_comm, proc_getpid(current_proc()), (uint64_t)s, (uint64_t)e, (void *) VM_KERNEL_ADDRPERM(m));
+ #else
+ 	printf("%s[%d] triggered unnest of range 0x%qx->0x%qx of DYLD shared region in VM map %p. While not abnormal for debuggers, this increases system memory footprint almost permanently (until the shared region is re-slid).\n", current_proc()->p_comm, proc_getpid(current_proc()), (uint64_t)s, (uint64_t)e, (void *) VM_KERNEL_ADDRPERM(m));
