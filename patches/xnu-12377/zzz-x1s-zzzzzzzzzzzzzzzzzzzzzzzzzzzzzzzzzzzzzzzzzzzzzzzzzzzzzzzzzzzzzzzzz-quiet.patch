@@ -1,0 +1,148 @@
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+index 6f8a417..8c462e7 100644
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -4209,7 +4209,7 @@ void
+ _memstat_reaper_start_sweep(void)
+ {
+ 	if (!memstat_reaper_is_currently_sweeping) {
+-		memorystatus_log("memorystatus: _memstat_reaper_start_sweep: reaper sweep starting\n");
++		memorystatus_log_info("memorystatus: _memstat_reaper_start_sweep: reaper sweep starting\n");
+ 		memstat_reaper_is_currently_sweeping = true;
+ 		memstat_reaper_start_ts_matu = mach_absolute_time();
+ 		memstat_reaper_current_sweep_stats.kill_count = 0;
+@@ -4232,12 +4232,12 @@ _memstat_reaper_end_sweep(void)
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - memstat_reaper_start_ts_matu, &delta_time_nsec);
+ 		memstat_reaper_cumulative_stats.sweep_count++;
+ 		memstat_reaper_cumulative_memory_freed_mb = (uint32_t)(memstat_reaper_cumulative_stats.memory_freed_bytes >> 20);
+-		memorystatus_log("memorystatus: _memstat_reaper_end_sweep: reaper sweep ended, %d processes killed, %lluMB freed, %llums elapsed, %lluus/process\n",
++		memorystatus_log_info("memorystatus: _memstat_reaper_end_sweep: reaper sweep ended, %d processes killed, %lluMB freed, %llums elapsed, %lluus/process\n",
+ 		    memstat_reaper_current_sweep_stats.kill_count,
+ 		    memstat_reaper_current_sweep_stats.memory_freed_bytes >> 20,
+ 		    (delta_time_nsec / NSEC_PER_MSEC),
+ 		    memstat_reaper_current_sweep_stats.kill_count ? ((delta_time_nsec / NSEC_PER_USEC) / memstat_reaper_current_sweep_stats.kill_count) : 0);
+-		memorystatus_log("memorystatus: _memstat_reaper_end_sweep: reaper totals: %d sweeps, %d processes killed, %dMB freed\n",
++		memorystatus_log_info("memorystatus: _memstat_reaper_end_sweep: reaper totals: %d sweeps, %d processes killed, %dMB freed\n",
+ 		    memstat_reaper_cumulative_stats.sweep_count,
+ 		    memstat_reaper_cumulative_stats.kill_count,
+ 		    memstat_reaper_cumulative_memory_freed_mb);
+@@ -5053,7 +5053,7 @@ memorystatus_thread_internal(jetsam_state_t state)
+ 				memstat_no_victim(state, cause);
+ 				break;
+ 			default:
+-				memorystatus_log("memorystatus: no victim found (action: %d)\n", action);
++				memorystatus_log_info("memorystatus: no victim found (action: %d)\n", action);
+ 				break;
+ 			}
+ 		} else {
+diff --git a/bsd/kern/kern_memorystatus_policy.c b/bsd/kern/kern_memorystatus_policy.c
+index 486a682..41883ed 100644
+--- a/bsd/kern/kern_memorystatus_policy.c
++++ b/bsd/kern/kern_memorystatus_policy.c
+@@ -167,32 +167,32 @@ memstat_log_system_health(const memorystatus_system_health_t status)
+ #if CONFIG_JETSAM
+ 	if (healthy) {
+ 		if (status->msh_available_pages_below_soft) {
+-			memorystatus_log(
++			memorystatus_log_info(
+ 				"memorystatus: System will begin enforcing "
+ 				"soft memory limits. "
+ 				"memorystatus_available_pages: %llu compressor_size: %u\n",
+ 				(uint64_t)MEMORYSTATUS_LOG_AVAILABLE_PAGES, vm_compressor_pool_size());
+ 		} else if (status->msh_available_pages_below_idle) {
+-			memorystatus_log(
++			memorystatus_log_info(
+ 				"memorystatus: System will begin enacting "
+ 				"idle-exits. "
+ 				"memorystatus_available_pages: %llu compressor_size: %u\n",
+ 				(uint64_t)MEMORYSTATUS_LOG_AVAILABLE_PAGES, vm_compressor_pool_size());
+ 		} else if (status->msh_available_pages_below_reaper) {
+-			memorystatus_log(
++			memorystatus_log_info(
+ 				"memorystatus: System will begin reaping "
+ 				"long-idle processes. "
+ 				"memorystatus_available_pages: %llu compressor_size: %u\n",
+ 				(uint64_t)MEMORYSTATUS_LOG_AVAILABLE_PAGES, vm_compressor_pool_size());
+ 		} else {
+-			memorystatus_log(
++			memorystatus_log_info(
+ 				"memorystatus: System is healthy. "
+ 				"memorystatus_available_pages: %llu compressor_size:%u\n",
+ 				(uint64_t)MEMORYSTATUS_LOG_AVAILABLE_PAGES, vm_compressor_pool_size());
+ 		}
+ 	} else {
+ 		/* Unhealthy */
+-		memorystatus_log("memorystatus: System is unhealthy! memorystatus_available_pages: %llu compressor_size:%u\n",
++		memorystatus_log_info("memorystatus: System is unhealthy! memorystatus_available_pages: %llu compressor_size:%u\n",
+ 		    (uint64_t)MEMORYSTATUS_LOG_AVAILABLE_PAGES, vm_compressor_pool_size());
+ 		memorystatus_log(
+ 			"memorystatus: {"
+@@ -227,7 +227,7 @@ memstat_log_system_health(const memorystatus_system_health_t status)
+ 			status->msh_swap_exhausted);
+ 	}
+ #else /* CONFIG_JETSAM */
+-	memorystatus_log("memorystatus: System is %s. memorystatus_available_pages: %llu compressor_size:%u\n",
++	memorystatus_log_info("memorystatus: System is %s. memorystatus_available_pages: %llu compressor_size:%u\n",
+ 	    healthy ? "healthy" : "unhealthy",
+ 	    (uint64_t)MEMORYSTATUS_LOG_AVAILABLE_PAGES, vm_compressor_pool_size());
+ 	if (!healthy) {
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+index c6fd8d1..5c9c791 100644
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -57,6 +57,7 @@
+ 
+ #include <sys/file_internal.h>
+ #include <sys/param.h>
++#include <pexpert/pexpert.h>
+ #include <sys/systm.h>
+ #include <sys/dir.h>
+ #include <sys/namei.h>
+@@ -853,6 +854,17 @@ log_unnest_badness(
+ 	    vm_map_offset_t, e,
+ 	    vm_map_offset_t, lowest_unnestable_addr);
+ #if defined(__x86_64__)
++	{
++		/* x1s: once per process start this printed twice for every process (bring-up logs are small) */
++		static int x1s_unnestlog = -1;
++		if (x1s_unnestlog < 0) {
++			int v = 0;
++			x1s_unnestlog = PE_parse_boot_argn("x1s_unnestlog", &v, sizeof(v)) ? v : 0;
++		}
++		if (!x1s_unnestlog) {
++			return;
++		}
++	}
+ 	printf("%s[%d] triggered unnest of range 0x%qx->0x%qx of DYLD shared region in VM map %p. While not abnormal for debuggers, this increases system memory footprint until the target exits.\n", current_proc()->p_comm, proc_getpid(current_proc()), (uint64_t)s, (uint64_t)e, (void *) VM_KERNEL_ADDRPERM(m));
+ #else
+ 	printf("%s[%d] triggered unnest of range 0x%qx->0x%qx of DYLD shared region in VM map %p. While not abnormal for debuggers, this increases system memory footprint almost permanently (until the shared region is re-slid).\n", current_proc()->p_comm, proc_getpid(current_proc()), (uint64_t)s, (uint64_t)e, (void *) VM_KERNEL_ADDRPERM(m));
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 15b1498..c1eaa27 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -934,6 +934,25 @@ x1s_user_backtrace(const char *name, int pid, int sig)
+ 	if (st == NULL || task == kernel_task) {
+ 		return;
+ 	}
++	{
++		/* two stacks per program name: a crash loop says the same thing every time */
++		static char seen[48][17];
++		static uint8_t times[48];
++		unsigned k;
++		for (k = 0; k < 48 && seen[k][0]; k++) {
++			if (strncmp(seen[k], name, 16) == 0) {
++				break;
++			}
++		}
++		if (k < 48) {
++			if (!seen[k][0]) {
++				strlcpy(seen[k], name, sizeof(seen[k]));
++			}
++			if (++times[k] > 2) {
++				return;
++			}
++		}
++	}
+ 	uint64_t fp = get_saved_state_fp(st);
+ 	uint64_t slide = task->shared_region ? (uint64_t)task->shared_region->sr_slide : 0;
+ 	n = snprintf(buf, sizeof(buf), "x1s bt: %s[%d] sig %d slide 0x%llx pc 0x%llx lr 0x%llx fr",
