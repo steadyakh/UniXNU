@@ -1,0 +1,24 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 6d79458..3de3976 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6950,11 +6950,14 @@ exec_extract_strings(struct image_params *imgp)
+ 				}
+ 			}
+ 			if (hit) {
+-				static const char x1s_dtvar[] = "OS_ACTIVITY_DT_MODE=YES";
+-				if (exec_add_user_string(imgp, CAST_USER_ADDR_T(x1s_dtvar), UIO_SYSSPACE, TRUE) == 0 &&
+-				    imgp->ip_argspace >= new_ptr_size) {
+-					imgp->ip_argspace -= new_ptr_size;
+-					imgp->ip_envc++;
++				/* iOS 27's libsystem_trace has no OS_ACTIVITY_DT_MODE any more: ACTIVITY_LOG_STDERR is its switch */
++				static const char *const x1s_dtvars[] = { "OS_ACTIVITY_DT_MODE=YES", "ACTIVITY_LOG_STDERR=1" };
++				for (int v = 0; v < 2; v++) {
++					if (exec_add_user_string(imgp, CAST_USER_ADDR_T(x1s_dtvars[v]), UIO_SYSSPACE, TRUE) == 0 &&
++					    imgp->ip_argspace >= new_ptr_size) {
++						imgp->ip_argspace -= new_ptr_size;
++						imgp->ip_envc++;
++					}
+ 				}
+ 			}
+ 		}
