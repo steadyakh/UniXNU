@@ -1,0 +1,21 @@
+diff --git a/osfmk/vm/vm_kern.c b/osfmk/vm/vm_kern.c
+index 34de1af..a0a9566 100644
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -3045,6 +3045,16 @@ kmem_add_extra_claims(struct mach_vm_range km_range)
+ 	assert((total_claims & PAGE_MASK) == 0);
+ 
+ 
++	/* x1s: every claim and the room for them (a larger memory window wrapped free_size around) */
++	printf("x1s kmem: kernel VA for ranges %#llx, %u claims before ptr/data\n", (unsigned long long)free_size, kmem_claim_count);
++	for (uint32_t i = 0; i < kmem_claim_count; i++) {
++		printf("x1s kmem:   %s %#llx\n", kmem_claims[i].kc_name,
++		    (unsigned long long)kmem_claim_to_allocation_size(kmem_claims[i].kc_size, false));
++	}
++	if (total_claims >= free_size) {
++		panic("x1s kmem: the claims (%#llx) do not fit the kernel's VA for ranges (%#llx)",
++		    (unsigned long long)total_claims, (unsigned long long)free_size);
++	}
+ 	free_size -= total_claims;
+ 
+ 	/*
