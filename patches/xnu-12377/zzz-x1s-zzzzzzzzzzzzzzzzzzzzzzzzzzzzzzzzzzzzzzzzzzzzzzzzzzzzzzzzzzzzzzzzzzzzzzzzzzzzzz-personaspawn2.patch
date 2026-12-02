@@ -1,0 +1,13 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 5c01bb1..70276aa 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5021,7 +5021,7 @@ do_fork1:
+ 			}
+ 			if (x1s_spawn_mode == 3 && proc_getpid(ap) == 1) {
+ 				uid_t x1s_uid = kauth_cred_getuid(proc_ucred_unsafe(p));
+-				uid_t x1s_want = (x1s_uid == 0) ? 99 : 199;
++				uid_t x1s_want = (x1s_uid >= 500) ? 199 : 99;
+ 				struct persona *x1s_persona = persona_lookup(x1s_want);
+ 
+ 				if (x1s_persona != NULL) {
