@@ -1,0 +1,50 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 3de3976..5c01bb1 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4998,6 +4998,45 @@ do_fork1:
+ 				goto bad;
+ 			}
+ 		}
++
++		/*
++		 * x1s (iOS 27 bring-up, boot-arg x1s_personas=3): on a phone usermanagerd's boot task tells launchd
++		 * which persona each job belongs in, and launchd hands that to us in the spawn attributes. That task
++		 * does not run in this boot, so launchd passes nothing, every daemon runs outside a persona, and
++		 * anything that asks "which persona is this process in" gets "no such process": containermanagerd
++		 * will not make a container, installd cannot find its data folder and aborts, LaunchServices never
++		 * registers the apps.
++		 *
++		 * Put the job in the persona that goes with the user it was spawned as, which is the split a phone
++		 * uses: uid 0 (the system daemons) -> System persona 99, anything else (mobile) -> Default persona
++		 * 199. Doing it here rather than in forkproc means the uid launchd asked for is already known, and
++		 * the credentials themselves are left exactly as launchd set them (no derive function).
++		 */
++		if (imgp->ip_px_persona == NULL) {
++			static int x1s_spawn_mode = -1;
++			if (x1s_spawn_mode < 0) {
++				int x1s_v = 0;
++				PE_parse_boot_argn("x1s_personas", &x1s_v, sizeof(x1s_v));
++				x1s_spawn_mode = x1s_v;
++			}
++			if (x1s_spawn_mode == 3 && proc_getpid(ap) == 1) {
++				uid_t x1s_uid = kauth_cred_getuid(proc_ucred_unsafe(p));
++				uid_t x1s_want = (x1s_uid == 0) ? 99 : 199;
++				struct persona *x1s_persona = persona_lookup(x1s_want);
++
++				if (x1s_persona != NULL) {
++					error = persona_proc_adopt(p, x1s_persona, NULL);
++					if (error != 0) {
++						printf("x1s persona: spawn uid %u persona %u failed %d\n",
++						    x1s_uid, x1s_want, error);
++						error = 0;
++					} else {
++						printf("x1s persona: spawn uid %u -> persona %u\n",
++						    x1s_uid, x1s_want);
++					}
++				}
++			}
++		}
+ #endif /* CONFIG_PERSONAS */
+ #if !SECURE_KERNEL
+ 		/*
