@@ -1,5 +1,5 @@
 diff --git a/bsd/kern/kern_fork.c b/bsd/kern/kern_fork.c
-index 1d8db27..9066d67 100644
+index 1d8db27..313ba26 100644
 --- a/bsd/kern/kern_fork.c
 +++ b/bsd/kern/kern_fork.c
 @@ -99,6 +99,7 @@
@@ -10,7 +10,7 @@ index 1d8db27..9066d67 100644
  #endif
  #include <sys/doc_tombstone.h>
  #if CONFIG_DTRACE
-@@ -1200,6 +1201,33 @@ forkproc(proc_t parent_proc, cloneproc_flags_t clone_flags)
+@@ -1200,6 +1201,32 @@ forkproc(proc_t parent_proc, cloneproc_flags_t clone_flags)
  				goto bad;
  			}
  		}
@@ -35,8 +35,7 @@ index 1d8db27..9066d67 100644
 +			if (persona) {
 +				error = persona_proc_adopt(child_proc, persona, NULL);
 +				if (error != 0) {
-+					printf("x1s persona: launchd child could not adopt 199: %d
-+", error);
++					printf("x1s persona: launchd child could not adopt 199: %d\n", error);
 +					error = 0;
 +				}
 +			}
