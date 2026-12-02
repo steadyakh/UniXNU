@@ -1,0 +1,26 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 70276aa..f9fcb0e 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5019,7 +5019,7 @@ do_fork1:
+ 				PE_parse_boot_argn("x1s_personas", &x1s_v, sizeof(x1s_v));
+ 				x1s_spawn_mode = x1s_v;
+ 			}
+-			if (x1s_spawn_mode == 3 && proc_getpid(ap) == 1) {
++			if ((x1s_spawn_mode == 3 || x1s_spawn_mode == 4) && proc_getpid(ap) == 1) {
+ 				uid_t x1s_uid = kauth_cred_getuid(proc_ucred_unsafe(p));
+ 				uid_t x1s_want = (x1s_uid >= 500) ? 199 : 99;
+ 				struct persona *x1s_persona = persona_lookup(x1s_want);
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 6bf2395..c823611 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -708,7 +708,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 			/* x1s_personas=0: leave them to usermanagerd's boot task (runs when not in restore mode) */
+ 			int x1s_pers = 1;
+ 			PE_parse_boot_argn("x1s_personas", &x1s_pers, sizeof(x1s_pers));
+-			if (x1s_pers) {
++			if (x1s_pers != 0 && x1s_pers != 4) {
+ 				x1s_personas_init();
+ 			}
+ 			extern void x1s_ps_start(void);
