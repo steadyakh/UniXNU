@@ -1,0 +1,57 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 1a8301e..b65e025 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -15,6 +15,7 @@
+ #include <arm/thread.h>
+ #include <arm64/proc_reg.h>
+ #include <pexpert/pexpert.h>
++#include <os/atomic_private.h>
+ 
+ #include <sys/kernel.h>
+ #include <sys/kern_debug.h>
+@@ -177,6 +178,44 @@ unix_syscall(
+ 	}
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
++	/*
++	 * x1s: boot-arg x1s_holdback=name:ms (one entry). The FIRST process whose full name (p_name) is exactly
++	 * `name` waits `ms` milliseconds (max 30000) at its first system call. Start-up race found by the
++	 * Galaxy S7 iOS 26 port (wardevsa/ios-a5xelte herolte-ios26, patch 0147): launchd starts containermanagerd
++	 * and usermanagerd together; containermanagerd asks usermanagerd for the persona list before usermanagerd
++	 * has checked in, gets "not found", retries ~1 s and then runs with no personas for good (container
++	 * error 52 for lsd and everyone after). The S7 delays the exec; iOS 27 launchd often spawns without
++	 * xpcproxy, so here the wait is in the new process itself and launchd is never held up.
++	 * containermanagerd_system has a different p_name and is not held. Off without the boot-arg.
++	 */
++	{
++		static char x1s_hb[48];
++		static int x1s_hb_state;        /* 0 not read, 1 off, 2 armed, 3 used */
++		static uint32_t x1s_hb_ms;
++		if (__improbable(x1s_hb_state == 0)) {
++			int st = 1;
++			if (PE_parse_boot_argn("x1s_holdback", x1s_hb, sizeof(x1s_hb) - 1) && x1s_hb[0]) {
++				char *colon = strchr(x1s_hb, ':');
++				if (colon != NULL && colon != x1s_hb) {
++					uint32_t ms = 0;
++					for (const char *d = colon + 1; *d >= '0' && *d <= '9'; d++) {
++						ms = ms * 10 + (uint32_t)(*d - '0');
++					}
++					x1s_hb_ms = ms > 30000 ? 30000 : ms;
++					*colon = 0;
++					st = x1s_hb_ms ? 2 : 1;
++				}
++			}
++			x1s_hb_state = st;
++		}
++		if (__improbable(x1s_hb_state == 2) && strncmp(proc->p_name, x1s_hb, sizeof(proc->p_name)) == 0 &&
++		    os_atomic_cmpxchg(&x1s_hb_state, 2, 3, relaxed)) {
++			printf("x1s holdback: %s[%d] waits %u ms so usermanagerd checks in first\n", x1s_hb, pid, x1s_hb_ms);
++			delay_for_interval(x1s_hb_ms, 1000 * 1000);
++			printf("x1s holdback: %s[%d] continues\n", x1s_hb, pid);
++		}
++	}
++
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
