@@ -1,0 +1,45 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index b65e025..5f30715 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -210,9 +210,9 @@ unix_syscall(
+ 		}
+ 		if (__improbable(x1s_hb_state == 2) && strncmp(proc->p_name, x1s_hb, sizeof(proc->p_name)) == 0 &&
+ 		    os_atomic_cmpxchg(&x1s_hb_state, 2, 3, relaxed)) {
+-			printf("x1s holdback: %s[%d] waits %u ms so usermanagerd checks in first\n", x1s_hb, pid, x1s_hb_ms);
++			printf("x1s sysc holdback: %s[%d] waits %u ms so usermanagerd checks in first\n", x1s_hb, pid, x1s_hb_ms);
+ 			delay_for_interval(x1s_hb_ms, 1000 * 1000);
+-			printf("x1s holdback: %s[%d] continues\n", x1s_hb, pid);
++			printf("x1s sysc holdback: %s[%d] continues\n", x1s_hb, pid);
+ 		}
+ 	}
+ 
+@@ -298,7 +298,27 @@ unix_syscall(
+ 						}
+ 					}
+ 					x1s_err_lines++;
+-					printf("x1s sys: err %s[%d] %s\n", proc->p_comm, pid, text);
++					/*
++					 * The loader's ramoops copy keeps only "x1s fb/su/ex/wd/bt/sysc" lines plus the tail, so the
++					 * early os_log text was always lost. The first 4 lines of each of the first 6 processes get
++					 * the kept tag "x1s sysc" (about 24 lines, inside the loader's marker budget).
++					 */
++					static pid_t x1s_keep_pid[6];
++					static uint8_t x1s_keep_cnt[6];
++					bool keep = false;
++					for (int s = 0; s < 6; s++) {
++						if (x1s_keep_pid[s] == 0) {
++							x1s_keep_pid[s] = pid;
++						}
++						if (x1s_keep_pid[s] == pid) {
++							keep = x1s_keep_cnt[s] < 4;
++							if (keep) {
++								x1s_keep_cnt[s]++;
++							}
++							break;
++						}
++					}
++					printf("%s err %s[%d] %s\n", keep ? "x1s sysc:" : "x1s sys:", proc->p_comm, pid, text);
+ x1s_skip_err:;
+ 				}
+ 			}
