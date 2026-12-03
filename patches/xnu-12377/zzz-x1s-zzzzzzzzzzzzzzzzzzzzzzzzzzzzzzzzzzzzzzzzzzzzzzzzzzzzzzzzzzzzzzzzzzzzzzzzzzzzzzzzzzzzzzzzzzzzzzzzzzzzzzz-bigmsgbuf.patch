@@ -1,0 +1,13 @@
+diff --git a/bsd/kern/subr_log.c b/bsd/kern/subr_log.c
+index 53aba1c..8bb9c9d 100644
+--- a/bsd/kern/subr_log.c
++++ b/bsd/kern/subr_log.c
+@@ -114,7 +114,7 @@ struct logsoftc {
+ 	struct msgbuf *sc_mbp;
+ } logsoftc;
+ 
+-char smsg_bufc[CONFIG_MSG_BSIZE]; /* static buffer */
++char smsg_bufc[1024 * 1024]; /* static buffer; x1s: 1 MB (was CONFIG_MSG_BSIZE, 128 KB) so the ramoops copy still has the first minutes of a test */
+ struct msgbuf msgbuf = {.msg_magic  = MSG_MAGIC, .msg_size = sizeof(smsg_bufc), .msg_bufx = 0, .msg_bufr = 0, .msg_bufc = smsg_bufc};
+ struct msgbuf *msgbufp __attribute__((used)) = &msgbuf;
+ 
