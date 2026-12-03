@@ -1,0 +1,20 @@
+diff --git a/osfmk/kern/task_policy.c b/osfmk/kern/task_policy.c
+index e557e77..6f2e4cd 100644
+--- a/osfmk/kern/task_policy.c
++++ b/osfmk/kern/task_policy.c
+@@ -2966,8 +2966,13 @@ task_set_cpuusage(task_t task, uint8_t percentage, uint64_t interval, uint64_t d
+ 				}
+ #endif
+ 
+-				printf("process %s[%d] denied attempt to escape CPU monitor"
+-				    " (missing required entitlement).\n", procname, pid);
++				/* x1s: lsd repeats this every ~60 ms at boot and floods the message buffer: first 5 only */
++				static int x1s_cpumon_lines;
++				if (x1s_cpumon_lines < 5) {
++					x1s_cpumon_lines++;
++					printf("process %s[%d] denied attempt to escape CPU monitor"
++					    " (missing required entitlement).\n", procname, pid);
++				}
+ 			}
+ 
+ 			/* configure the limit values */
