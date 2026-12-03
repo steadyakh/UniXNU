@@ -1,0 +1,113 @@
+diff --git a/bsd/miscfs/ramfs/ramfs.c b/bsd/miscfs/ramfs/ramfs.c
+index 201718d..384fde8 100644
+--- a/bsd/miscfs/ramfs/ramfs.c
++++ b/bsd/miscfs/ramfs/ramfs.c
+@@ -933,6 +933,78 @@ out:
+ 	return error;
+ }
+ 
++/*
++ * x1s: usermanagerd saves its user session and persona manifest with an atomic
++ * renameatx_np(RENAME_SWAP).  Without VNOP_RENAMEX the VFS layer answers ENOTSUP
++ * and MobileKeyBag never records the personas, so containermanagerd keeps asking
++ * for a persona list that is always empty.  Swap the two directory entries'
++ * nodes (the same result as HFS's exchangedata on the other port); directories
++ * are left to the ordinary rename path.
++ */
++static int
++ramfs_renamex(struct vnop_renamex_args *ap)
++{
++	if (ap->a_flags & VFS_RENAME_SWAP) {
++		struct ramfs_node *fdir = RAMFS_NODE(ap->a_fdvp);
++		struct ramfs_node *tdir = RAMFS_NODE(ap->a_tdvp);
++		struct ramfs_node *fnode = RAMFS_NODE(ap->a_fvp);
++		struct ramfs_node *tnode = ap->a_tvp ? RAMFS_NODE(ap->a_tvp) : NULL;
++		struct ramfs_mount *rm = fnode->rn_mount;
++		struct componentname *fcnp = ap->a_fcnp, *tcnp = ap->a_tcnp;
++		struct ramfs_dirent *fde, *tde;
++		struct ramfs_node *tmp;
++		int error = 0;
++
++		if (tcnp->cn_namelen > RAMFS_MAX_NAME || fnode->rn_type == VDIR) {
++			return ENOTSUP;
++		}
++		if (tnode == NULL || tnode->rn_type == VDIR) {
++			return ENOTSUP;
++		}
++		if (fnode == tnode) {
++			return 0;
++		}
++		lck_mtx_lock(&rm->rm_lock);
++		fde = ramfs_dir_find(fdir, fcnp->cn_nameptr, (size_t)fcnp->cn_namelen);
++		tde = ramfs_dir_find(tdir, tcnp->cn_nameptr, (size_t)tcnp->cn_namelen);
++		if (fde == NULL || fde->rd_node != fnode || tde == NULL || tde->rd_node != tnode) {
++			error = ENOENT;
++		} else {
++			tmp = fde->rd_node;
++			fde->rd_node = tde->rd_node;
++			tde->rd_node = tmp;
++			ramfs_touch(fnode, false);
++			ramfs_touch(tnode, false);
++			ramfs_touch(fdir, true);
++			if (fdir != tdir) {
++				ramfs_touch(tdir, true);
++			}
++		}
++		lck_mtx_unlock(&rm->rm_lock);
++		if (!error) {
++			vnode_update_identity(ap->a_fvp, ap->a_tdvp, tcnp->cn_nameptr, tcnp->cn_namelen, tcnp->cn_hash,
++			    VNODE_UPDATE_PARENT | VNODE_UPDATE_NAME);
++			vnode_update_identity(ap->a_tvp, ap->a_fdvp, fcnp->cn_nameptr, fcnp->cn_namelen, fcnp->cn_hash,
++			    VNODE_UPDATE_PARENT | VNODE_UPDATE_NAME);
++		}
++		return error;
++	}
++	if ((ap->a_flags & VFS_RENAME_EXCL) && ap->a_tvp != NULLVP) {
++		return EEXIST;
++	}
++	struct vnop_rename_args rename = {
++		.a_desc = &vnop_rename_desc,
++		.a_fdvp = ap->a_fdvp,
++		.a_fvp = ap->a_fvp,
++		.a_fcnp = ap->a_fcnp,
++		.a_tdvp = ap->a_tdvp,
++		.a_tvp = ap->a_tvp,
++		.a_tcnp = ap->a_tcnp,
++		.a_context = ap->a_context,
++	};
++	return ramfs_rename(&rename);
++}
++
+ static int
+ ramfs_open(__unused struct vnop_open_args *ap)
+ {
+@@ -1685,6 +1757,7 @@ const struct vnodeopv_entry_desc ramfs_vnodeop_entries[] = {
+ 	{ .opve_op = &vnop_remove_desc, .opve_impl = (VOPFUNC)ramfs_remove },
+ 	{ .opve_op = &vnop_link_desc, .opve_impl = (VOPFUNC)ramfs_link },
+ 	{ .opve_op = &vnop_rename_desc, .opve_impl = (VOPFUNC)ramfs_rename },
++	{ .opve_op = &vnop_renamex_desc, .opve_impl = (VOPFUNC)ramfs_renamex },
+ 	{ .opve_op = &vnop_mkdir_desc, .opve_impl = (VOPFUNC)ramfs_mkdir },
+ 	{ .opve_op = &vnop_rmdir_desc, .opve_impl = (VOPFUNC)ramfs_rmdir },
+ 	{ .opve_op = &vnop_symlink_desc, .opve_impl = (VOPFUNC)ramfs_symlink },
+@@ -1879,7 +1952,9 @@ ramfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
+ 		    VOL_CAP_INT_ADVLOCK |
+ 		    VOL_CAP_INT_FLOCK |
+ 		    VOL_CAP_INT_EXTENDED_SECURITY |
+-		    VOL_CAP_INT_EXTENDED_ATTR;
++		    VOL_CAP_INT_EXTENDED_ATTR |
++		    VOL_CAP_INT_RENAME_SWAP |
++		    VOL_CAP_INT_RENAME_EXCL;
+ 		cap->valid[VOL_CAPABILITIES_FORMAT] =
+ 		    VOL_CAP_FMT_PERSISTENTOBJECTIDS |
+ 		    VOL_CAP_FMT_SYMBOLICLINKS |
+@@ -1911,7 +1986,9 @@ ramfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
+ 		    VOL_CAP_INT_USERACCESS |
+ 		    VOL_CAP_INT_MANLOCK |
+ 		    VOL_CAP_INT_EXTENDED_ATTR |
+-		    VOL_CAP_INT_NAMEDSTREAMS;
++		    VOL_CAP_INT_NAMEDSTREAMS |
++		    VOL_CAP_INT_RENAME_SWAP |
++		    VOL_CAP_INT_RENAME_EXCL;
+ 		VFSATTR_SET_SUPPORTED(fsap, f_capabilities);
+ 	}
+ 	/*
