@@ -1,0 +1,45 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 5f30715..02a7e94 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -299,23 +299,25 @@ unix_syscall(
+ 					}
+ 					x1s_err_lines++;
+ 					/*
+-					 * The loader's ramoops copy keeps only "x1s fb/su/ex/wd/bt/sysc" lines plus the tail, so the
+-					 * early os_log text was always lost. The first 4 lines of each of the first 6 processes get
+-					 * the kept tag "x1s sysc" (about 24 lines, inside the loader's marker budget).
++					 * The loader's ramoops copy keeps only "x1s fb/su/ex/wd/bt/sysc" lines (3500 bytes, oldest
++					 * first) plus the tail. Kept tag "x1s sysc" only for lines that say something about users or
++					 * failures (persona, identity, error, fail, abort, not found, denied), at most 2 of the same
++					 * process in a row, 16 in all - test 168 showed the first lines are only start-up chatter.
+ 					 */
+-					static pid_t x1s_keep_pid[6];
+-					static uint8_t x1s_keep_cnt[6];
++					static int x1s_keep_total;
++					static pid_t x1s_keep_last;
++					static int x1s_keep_run;
+ 					bool keep = false;
+-					for (int s = 0; s < 6; s++) {
+-						if (x1s_keep_pid[s] == 0) {
+-							x1s_keep_pid[s] = pid;
+-						}
+-						if (x1s_keep_pid[s] == pid) {
+-							keep = x1s_keep_cnt[s] < 4;
+-							if (keep) {
+-								x1s_keep_cnt[s]++;
+-							}
+-							break;
++					if (x1s_keep_total < 16 &&
++					    (strnstr(text, "ersona", sizeof(text)) || strnstr(text, "dentity", sizeof(text)) ||
++					    strnstr(text, "rror", sizeof(text)) || strnstr(text, "ail", sizeof(text)) ||
++					    strnstr(text, "bort", sizeof(text)) || strnstr(text, "not found", sizeof(text)) ||
++					    strnstr(text, "enied", sizeof(text)))) {
++						x1s_keep_run = pid == x1s_keep_last ? x1s_keep_run + 1 : 1;
++						x1s_keep_last = pid;
++						if (x1s_keep_run <= 2) {
++							keep = true;
++							x1s_keep_total++;
+ 						}
+ 					}
+ 					printf("%s err %s[%d] %s\n", keep ? "x1s sysc:" : "x1s sys:", proc->p_comm, pid, text);
