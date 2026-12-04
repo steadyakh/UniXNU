@@ -1,0 +1,77 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index ac3deec..815fa31 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -244,6 +244,72 @@ unix_syscall(
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++	/*
++	 * x1s: boot-arg x1s_pathtrace=PREFIX (with x1s_attrnames=proc,...): a system call of those processes whose path
++	 * starts with PREFIX is printed, and so are the next 40 calls of that thread (fd follow-ups: fgetattrlist,
++	 * fcntl F_GETPATH, fsgetpath ...) with their results. For the USB live log (no kept tags). t214: lsd's FSNode
++	 * canonicalization of every /Applications/X.app "produced no result" with no failing call.
++	 */
++	{
++		static char x1s_pt[64], x1s_ptn[48];
++		static int x1s_pt_state, x1s_pt_lines;
++		static thread_t x1s_pt_thread;
++		static int x1s_pt_left;
++		if (__improbable(x1s_pt_state == 0)) {
++			x1s_pt_state = PE_parse_boot_argn("x1s_pathtrace", x1s_pt, sizeof(x1s_pt) - 1) && x1s_pt[0] &&
++			    PE_parse_boot_argn("x1s_attrnames", x1s_ptn, sizeof(x1s_ptn) - 1) ? 2 : 1;
++		}
++		if (__improbable(x1s_pt_state == 2) && x1s_pt_lines < 400) {
++			int pi = -1;
++			if (code == 5 || code == 33 || code == 188 || code == 190 || code == 220 || code == 338 || code == 340 ||
++			    code == 398 || code == 136 || code == 128) {
++				pi = 0;
++			} else if (code == 476 || code == 463 || code == 469 || code == 472) {
++				pi = 1;
++			}
++			bool named = strncmp(proc->p_comm, x1s_ptn, strnlen(x1s_ptn, sizeof(x1s_ptn))) == 0 ||
++			    (strchr(x1s_ptn, ',') && strnstr(x1s_ptn, proc->p_comm, sizeof(x1s_ptn)));
++			char path[112] = "";
++			size_t got = 0;
++			if (named && pi >= 0) {
++				(void)copyinstr((user_addr_t)uthread->uu_arg[pi], path, sizeof(path), &got);
++			}
++			if (named && path[0] && strncmp(path, x1s_pt, strnlen(x1s_pt, sizeof(x1s_pt))) == 0) {
++				x1s_pt_thread = current_thread();
++				x1s_pt_left = 40;
++				x1s_pt_lines++;
++				printf("x1s pt: %s[%d] call %d error %d rv 0x%llx %s\n", proc->p_comm, pid, code, error,
++				    (unsigned long long)uthread->uu_rval[0], path);
++			} else if (x1s_pt_left > 0 && current_thread() == x1s_pt_thread) {
++				x1s_pt_left--;
++				x1s_pt_lines++;
++				char extra[112] = "";
++				if (error == 0 && code == 427) {                        /* fsgetpath(buf, size, fsid, objid) */
++					(void)copyinstr((user_addr_t)uthread->uu_arg[0], extra, sizeof(extra), &got);
++				} else if (error == 0 && code == 92 && uthread->uu_arg[1] == 50) {      /* fcntl F_GETPATH */
++					(void)copyinstr((user_addr_t)uthread->uu_arg[2], extra, sizeof(extra), &got);
++				} else if (error == 0 && (code == 220 || code == 228 || code == 476)) {
++					int ai = code == 476 ? 2 : 1;
++					struct attrlist al;
++					struct {
++						uint32_t length;
++						attribute_set_t ret;
++					} head = {};
++					if (copyin((user_addr_t)uthread->uu_arg[ai], &al, sizeof(al)) == 0) {
++						(void)copyin((user_addr_t)uthread->uu_arg[ai + 1], &head, sizeof(head));
++						snprintf(extra, sizeof(extra), "asked c%x v%x d%x f%x len %u ret c%x v%x d%x f%x", al.commonattr,
++						    al.volattr, al.dirattr, al.fileattr, head.length, head.ret.commonattr, head.ret.volattr,
++						    head.ret.dirattr, head.ret.fileattr);
++					}
++				} else if (pi >= 0) {
++					(void)copyinstr((user_addr_t)uthread->uu_arg[pi], extra, sizeof(extra), &got);
++				}
++				printf("x1s pt+: %s[%d] call %d error %d rv 0x%llx a 0x%llx 0x%llx 0x%llx %s\n", proc->p_comm, pid, code,
++				    error, (unsigned long long)uthread->uu_rval[0], (unsigned long long)uthread->uu_arg[0],
++				    (unsigned long long)uthread->uu_arg[1], (unsigned long long)uthread->uu_arg[2], extra);
++			}
++		}
++	}
+ 	/*
+ 	 * x1s: boot-arg x1s_attrnames=a,b: for those processes, getattrlist / fgetattrlist / getattrlistat calls that
+ 	 * asked for ATTR_CMN_RETURNED_ATTRS and got fewer attributes than they asked for (or failed) are printed as
