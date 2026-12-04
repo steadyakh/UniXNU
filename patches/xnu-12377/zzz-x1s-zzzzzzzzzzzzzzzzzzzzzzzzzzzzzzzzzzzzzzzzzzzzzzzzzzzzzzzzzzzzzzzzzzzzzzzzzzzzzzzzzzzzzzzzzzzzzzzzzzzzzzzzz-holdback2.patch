@@ -1,0 +1,76 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 02a7e94..ccc2240 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -188,31 +188,55 @@ unix_syscall(
+ 	 * xpcproxy, so here the wait is in the new process itself and launchd is never held up.
+ 	 * containermanagerd_system has a different p_name and is not held. Off without the boot-arg.
+ 	 */
++	/*
++	 * Since test 180: up to 3 entries "a:ms,b:ms,c:ms", each up to 600000 ms, each used once (first process of
++	 * that name). SpringBoard is held too: it starts ~5 min before lsd has seeded the app database (~9 min) and
++	 * asserts in SBApplicationController; after a few crashes launchd stops respawning it.
++	 */
+ 	{
+-		static char x1s_hb[48];
+-		static int x1s_hb_state;        /* 0 not read, 1 off, 2 armed, 3 used */
+-		static uint32_t x1s_hb_ms;
++		static char x1s_hb[96];
++		static int x1s_hb_state;        /* 0 not read, 1 off, 2 armed */
++		static const char *x1s_hb_name[3];
++		static uint32_t x1s_hb_ms[3];
++		static int x1s_hb_used[3];
+ 		if (__improbable(x1s_hb_state == 0)) {
+ 			int st = 1;
+ 			if (PE_parse_boot_argn("x1s_holdback", x1s_hb, sizeof(x1s_hb) - 1) && x1s_hb[0]) {
+-				char *colon = strchr(x1s_hb, ':');
+-				if (colon != NULL && colon != x1s_hb) {
+-					uint32_t ms = 0;
+-					for (const char *d = colon + 1; *d >= '0' && *d <= '9'; d++) {
+-						ms = ms * 10 + (uint32_t)(*d - '0');
++				char *t = x1s_hb;
++				for (int e = 0; e < 3 && t && *t; e++) {
++					char *comma = strchr(t, ',');
++					if (comma) {
++						*comma = 0;
+ 					}
+-					x1s_hb_ms = ms > 30000 ? 30000 : ms;
+-					*colon = 0;
+-					st = x1s_hb_ms ? 2 : 1;
++					char *colon = strchr(t, ':');
++					if (colon != NULL && colon != t) {
++						uint32_t ms = 0;
++						for (const char *d = colon + 1; *d >= '0' && *d <= '9'; d++) {
++							ms = ms * 10 + (uint32_t)(*d - '0');
++						}
++						*colon = 0;
++						x1s_hb_name[e] = t;
++						x1s_hb_ms[e] = ms > 600000 ? 600000 : ms;
++						if (x1s_hb_ms[e]) {
++							st = 2;
++						}
++					}
++					t = comma ? comma + 1 : NULL;
+ 				}
+ 			}
+ 			x1s_hb_state = st;
+ 		}
+-		if (__improbable(x1s_hb_state == 2) && strncmp(proc->p_name, x1s_hb, sizeof(proc->p_name)) == 0 &&
+-		    os_atomic_cmpxchg(&x1s_hb_state, 2, 3, relaxed)) {
+-			printf("x1s sysc holdback: %s[%d] waits %u ms so usermanagerd checks in first\n", x1s_hb, pid, x1s_hb_ms);
+-			delay_for_interval(x1s_hb_ms, 1000 * 1000);
+-			printf("x1s sysc holdback: %s[%d] continues\n", x1s_hb, pid);
++		if (__improbable(x1s_hb_state == 2)) {
++			for (int e = 0; e < 3; e++) {
++				if (x1s_hb_name[e] != NULL && x1s_hb_ms[e] &&
++				    strncmp(proc->p_name, x1s_hb_name[e], sizeof(proc->p_name)) == 0 &&
++				    os_atomic_cmpxchg(&x1s_hb_used[e], 0, 1, relaxed)) {
++					printf("x1s sysc holdback: %s[%d] waits %u ms\n", x1s_hb_name[e], pid, x1s_hb_ms[e]);
++					delay_for_interval(x1s_hb_ms[e], 1000 * 1000);
++					printf("x1s sysc holdback: %s[%d] continues\n", x1s_hb_name[e], pid);
++					break;
++				}
++			}
+ 		}
+ 	}
+ 
