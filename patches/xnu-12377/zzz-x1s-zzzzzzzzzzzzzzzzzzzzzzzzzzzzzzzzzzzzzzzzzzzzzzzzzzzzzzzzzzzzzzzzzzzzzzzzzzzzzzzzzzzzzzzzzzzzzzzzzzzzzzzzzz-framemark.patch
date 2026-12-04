@@ -1,0 +1,16 @@
+diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+index c8c5691..4e0d117 100644
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -3453,6 +3453,11 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+ 		record(recorded);
+ 	}
+ 	fSwapsShown++;
++	/* x1s: kept ("x1s fb" marker) proof that iOS put pictures on the panel: the 1st, 10th, 100th, ... frame */
++	if (fSwapsShown == 1 || fSwapsShown == 10 || fSwapsShown == 100 || fSwapsShown == 1000 || fSwapsShown == 10000) {
++		IOLog("x1s fb: iOS frame #%u shown (layers 0x%x, bottom surface %u)\n", fSwapsShown, layers,
++		    swapWord(swap, SWAP_SURFACE(0)));
++	}
+ 	if (gTouchLat || redwood_touch_lat_live) {
+ 		redwood_tl("tl: v %u ready %llu shown %llu done %llu\n", swapWord(swap, SWAP_ID), micros(ready), micros(shown),
+ 		    micros(drawn));
