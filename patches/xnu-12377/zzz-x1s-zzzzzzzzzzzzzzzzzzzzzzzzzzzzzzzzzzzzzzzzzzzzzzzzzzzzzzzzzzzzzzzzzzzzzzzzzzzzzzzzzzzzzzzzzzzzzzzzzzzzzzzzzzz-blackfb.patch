@@ -1,0 +1,27 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index c66cad9..0168a7e 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1112,6 +1112,22 @@ bsdinit_task(void)
+ 
+ 	bsd_init_kprintf("bsd_do_post - done");
+ 
++	/*
++	 * x1s: the boot-stage bars (osfmk/arm/arm_init.c x1s_mark, 80-row stripes) stay on the panel until iOS draws,
++	 * and with the console off a whole test showed them (owner's burn-in worry). Black before launchd starts.
++	 */
++	{
++		extern uintptr_t x1s_fb_addr(void);
++		volatile uint64_t *fbp = (volatile uint64_t *)x1s_fb_addr();
++		if (fbp != NULL && (uintptr_t)fbp != 0xF1000000ULL) {
++			for (size_t i = 0; i < (size_t)1440 * 3200 * 4 / 8; i++) {
++				fbp[i] = 0xFF000000FF000000ULL;   /* opaque black, a8r8g8b8 */
++			}
++			__asm__ volatile ("dsb sy" ::: "memory");
++			printf("x1s fb: boot bars cleared to black before launchd\n");
++		}
++	}
++
+ 	load_init_program(p);
+ 	lock_trace = 1;
+ }
