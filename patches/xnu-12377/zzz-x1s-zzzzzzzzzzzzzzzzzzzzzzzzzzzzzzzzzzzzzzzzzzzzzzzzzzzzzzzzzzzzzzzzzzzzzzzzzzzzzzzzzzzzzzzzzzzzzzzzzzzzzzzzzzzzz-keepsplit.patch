@@ -1,0 +1,27 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 7ac14c3..0af18c9 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -344,7 +344,21 @@ unix_syscall(
+ 							x1s_keep_total++;
+ 						}
+ 					}
+-					printf("%s err %s[%d] %s\n", keep ? "x1s sysc:" : "x1s sys:", proc->p_comm, pid, text);
++					if (keep) {
++						/*
++						 * The loader copies kept lines into a 200-byte buffer: drop os_log's date/process prefix
++						 * (up to the first "] ") and print the rest in pieces of 130, each a kept line (t192:
++						 * installd's error was cut before its POSIX code twice).
++						 */
++						const char *body = strnstr(text, "] ", sizeof(text));
++						body = body ? body + 2 : text;
++						size_t blen = strnlen(body, sizeof(text));
++						for (size_t o = 0; o < blen && o < 390; o += 130) {
++							printf("x1s sysc: err %s[%d]%s %.130s\n", proc->p_comm, pid, o ? " +" : "", body + o);
++						}
++					} else {
++						printf("x1s sys: err %s[%d] %s\n", proc->p_comm, pid, text);
++					}
+ x1s_skip_err:;
+ 				}
+ 			}
