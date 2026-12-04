@@ -1,0 +1,19 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 0af18c9..1acf4c0 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -332,7 +332,13 @@ unix_syscall(
+ 					static pid_t x1s_keep_last;
+ 					static int x1s_keep_run;
+ 					bool keep = false;
+-					if (x1s_keep_total < 16 &&
++					/* crash reasons are always kept (own budget of 8): uncaught exceptions, assertions (t194) */
++					static int x1s_keep_must;
++					if (x1s_keep_must < 8 && (strnstr(text, "xception", sizeof(text)) || strnstr(text, "ssert", sizeof(text)) ||
++					    strnstr(text, "erminating", sizeof(text)))) {
++						x1s_keep_must++;
++						keep = true;
++					} else if (x1s_keep_total < 16 &&
+ 					    (strnstr(text, "ersona", sizeof(text)) || strnstr(text, "dentity", sizeof(text)) ||
+ 					    strnstr(text, "rror", sizeof(text)) || strnstr(text, "ail", sizeof(text)) ||
+ 					    strnstr(text, "bort", sizeof(text)) || strnstr(text, "not found", sizeof(text)) ||
