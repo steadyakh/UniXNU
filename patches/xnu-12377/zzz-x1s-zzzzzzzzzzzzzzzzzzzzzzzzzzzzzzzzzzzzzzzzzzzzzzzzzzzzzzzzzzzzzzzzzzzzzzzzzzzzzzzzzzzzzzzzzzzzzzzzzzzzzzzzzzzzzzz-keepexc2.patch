@@ -1,0 +1,16 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 1acf4c0..042f150 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -334,8 +334,9 @@ unix_syscall(
+ 					bool keep = false;
+ 					/* crash reasons are always kept (own budget of 8): uncaught exceptions, assertions (t194) */
+ 					static int x1s_keep_must;
+-					if (x1s_keep_must < 8 && (strnstr(text, "xception", sizeof(text)) || strnstr(text, "ssert", sizeof(text)) ||
+-					    strnstr(text, "erminating", sizeof(text)))) {
++					if (x1s_keep_must < 8 && (strnstr(text, "ncaught", sizeof(text)) || strnstr(text, "ssertion failure", sizeof(text)) ||
++					    strnstr(text, "erminating", sizeof(text)) || strnstr(text, "NSInternalInconsistency", sizeof(text)) ||
++					    strnstr(text, "NSInvalidArgument", sizeof(text)) || strnstr(text, "*** ", sizeof(text)))) {
+ 						x1s_keep_must++;
+ 						keep = true;
+ 					} else if (x1s_keep_total < 16 &&
