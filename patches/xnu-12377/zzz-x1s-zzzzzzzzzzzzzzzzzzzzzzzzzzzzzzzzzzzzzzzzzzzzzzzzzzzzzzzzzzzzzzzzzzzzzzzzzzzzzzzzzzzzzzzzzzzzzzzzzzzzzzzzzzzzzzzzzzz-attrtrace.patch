@@ -1,0 +1,79 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 4323bfe..ac3deec 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -29,6 +29,7 @@
+ #include <sys/sysent.h>
+ #include <sys/sysproto.h>
+ #include <sys/kauth.h>
++#include <sys/attr.h>
+ #include <sys/bitstring.h>
+ 
+ #include <security/audit/audit.h>
+@@ -243,6 +244,66 @@ unix_syscall(
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++	/*
++	 * x1s: boot-arg x1s_attrnames=a,b: for those processes, getattrlist / fgetattrlist / getattrlistat calls that
++	 * asked for ATTR_CMN_RETURNED_ATTRS and got fewer attributes than they asked for (or failed) are printed as
++	 * kept lines with what was missing (first 14). t206: lsd's FSNode getResourceValue fails with -10813 with no
++	 * failing system call - so a filesystem answers without some attribute LaunchServices needs.
++	 */
++	{
++		static char x1s_an[48];
++		static int x1s_an_state, x1s_an_lines;
++		if (__improbable(x1s_an_state == 0)) {
++			x1s_an_state = PE_parse_boot_argn("x1s_attrnames", x1s_an, sizeof(x1s_an) - 1) && x1s_an[0] ? 2 : 1;
++		}
++		if (__improbable(x1s_an_state == 2) && x1s_an_lines < 14 && (code == 220 || code == 228 || code == 476)) {
++			bool hit = false;
++			for (const char *n = x1s_an; *n && !hit;) {
++				size_t len = 0;
++				while (n[len] && n[len] != ',') {
++					len++;
++				}
++				hit = len > 0 && strncmp(proc->p_comm, n, len) == 0;
++				n += len;
++				if (*n == ',') {
++					n++;
++				}
++			}
++			int ai = code == 476 ? 2 : 1;          /* index of the attrlist argument */
++			struct attrlist al;
++			if (hit && copyin((user_addr_t)uthread->uu_arg[ai], &al, sizeof(al)) == 0 && al.bitmapcount == ATTR_BIT_MAP_COUNT) {
++				char path[80] = "";
++				size_t got = 0;
++				if (code == 220) {
++					(void)copyinstr((user_addr_t)uthread->uu_arg[0], path, sizeof(path), &got);
++				} else if (code == 476) {
++					(void)copyinstr((user_addr_t)uthread->uu_arg[1], path, sizeof(path), &got);
++				} else {
++					snprintf(path, sizeof(path), "fd %d", (int)uthread->uu_arg[0]);
++				}
++				if (error != 0) {
++					x1s_an_lines++;
++					printf("x1s sysc attr: %s[%d] call %d error %d asked c%x v%x d%x f%x %s\n", proc->p_comm, pid, code, error,
++					    al.commonattr, al.volattr, al.dirattr, al.fileattr, path);
++				} else if (al.commonattr & ATTR_CMN_RETURNED_ATTRS) {
++					struct {
++						uint32_t length;
++						attribute_set_t ret;
++					} head;
++					if (copyin((user_addr_t)uthread->uu_arg[ai + 1], &head, sizeof(head)) == 0) {
++						uint32_t mc = (al.commonattr & ~ATTR_CMN_RETURNED_ATTRS) & ~head.ret.commonattr;
++						uint32_t mv = al.volattr & ~ATTR_VOL_INFO & ~head.ret.volattr;
++						uint32_t md = al.dirattr & ~head.ret.dirattr, mf = al.fileattr & ~head.ret.fileattr;
++						if (mc || mv || md || mf) {
++							x1s_an_lines++;
++							printf("x1s sysc attr: %s[%d] call %d missing c%x v%x d%x f%x %s\n", proc->p_comm, pid, code,
++							    mc, mv, md, mf, path);
++						}
++					}
++				}
++			}
++		}
++	}
+ 	/* x1s: boot-arg x1s_systrace=N: failing system calls of processes with pid <= N on the console (bring-up) */
+ 	{
+ 		static int x1s_systrace = -1;
