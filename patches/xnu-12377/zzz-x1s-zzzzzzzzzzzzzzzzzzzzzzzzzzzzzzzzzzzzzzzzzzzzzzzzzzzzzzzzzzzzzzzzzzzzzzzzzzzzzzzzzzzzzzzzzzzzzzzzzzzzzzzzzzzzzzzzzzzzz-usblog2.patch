@@ -1,0 +1,51 @@
+diff --git a/bsd/dev/arm/x1s_usb.c b/bsd/dev/arm/x1s_usb.c
+index afa7616..8679b8f 100644
+--- a/bsd/dev/arm/x1s_usb.c
++++ b/bsd/dev/arm/x1s_usb.c
+@@ -131,21 +131,43 @@ ud_sleep_ms(unsigned ms)
+ 	thread_block(THREAD_CONTINUE_NULL);
+ }
+ 
++#define GUSB2PHYCFG     0xc200
++#define GUSB3PIPECTL    0xc2c0
++#define USB2_SUSPHY     (1u << 6)
++#define USB3_SUSPHY     (1u << 17)
++
++static volatile int ud_report = 1;      /* print failing commands only during the start, never while streaming */
++
+ static int
+ ud_epcmd(unsigned ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2)
+ {
++	/* Linux dwc3 __dwc3_gadget_ep_cmd: endpoint commands need the PHY clock, so a suspended PHY is woken first */
++	uint32_t phy2 = dwc_rd(GUSB2PHYCFG);
++	if (phy2 & USB2_SUSPHY) {
++		dwc_wr(GUSB2PHYCFG, phy2 & ~USB2_SUSPHY);
++	}
+ 	dwc_wr(DEPCMDPAR0(ep), p0);
+ 	dwc_wr(DEPCMDPAR1(ep), p1);
+ 	dwc_wr(DEPCMDPAR2(ep), p2);
+ 	dwc_wr(DEPCMD(ep), cmd | DEPCMD_CMDACT);
++	int rc = -2;
++	uint32_t v = 0;
+ 	for (int i = 0; i < 1000; i++) {
+-		uint32_t v = dwc_rd(DEPCMD(ep));
++		v = dwc_rd(DEPCMD(ep));
+ 		if (!(v & DEPCMD_CMDACT)) {
+-			return ((v >> 12) & 0xf) ? -1 : 0;
++			rc = ((v >> 12) & 0xf) ? -1 : 0;
++			break;
+ 		}
+ 		delay(1);
+ 	}
+-	return -1;
++	if (phy2 & USB2_SUSPHY) {
++		dwc_wr(GUSB2PHYCFG, phy2);
++	}
++	if (rc && ud_report) {
++		printf("x1s sysc usb: ep%u cmd %u %s (DEPCMD 0x%08x, par 0x%x 0x%x 0x%x, GUSB2PHYCFG 0x%08x)\n", ep, cmd & 0xf,
++		    rc == -2 ? "timed out" : "failed", v, p0, p1, p2, phy2);
++	}
++	return rc;
+ }
+ 
+ /* One TRB at trb_off on physical endpoint ep. */
