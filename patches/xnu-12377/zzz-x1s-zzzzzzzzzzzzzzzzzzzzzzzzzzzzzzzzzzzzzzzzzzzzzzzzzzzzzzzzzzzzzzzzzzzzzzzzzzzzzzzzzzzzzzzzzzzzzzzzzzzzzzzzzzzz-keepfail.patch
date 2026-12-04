@@ -1,0 +1,33 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index ccc2240..7ac14c3 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -283,7 +283,7 @@ unix_syscall(
+ 				}
+ 			}
+ 			if (hit) {
+-				char text[176];
++				char text[320];
+ 				user_addr_t from = (user_addr_t)uthread->uu_arg[1];
+ 				size_t want = (size_t)uthread->uu_arg[2];
+ 				if (code == 121 || code == 412) {
+@@ -443,7 +443,18 @@ x1s_skip_err:;
+ 					}
+ 				}
+ 				x1s_names_lines++;
+-				printf("x1s sys: %s[%d] syscall %d error %d a %llx %llx %llx %s\n", proc->p_comm, pid, code, error,
++				/*
++				 * Kept tag ("x1s sysc") for the first 10 failures that are not a plain "no such file" lookup:
++				 * renames, mkdirs and any other error (t191: installd's library-directory migration failed and
++				 * its os_log text was cut before the POSIX code).
++				 */
++				static int x1s_fail_kept;
++				bool kfail = x1s_fail_kept < 10 && (code == 128 || code == 136 || code == 465 || code == 488 ||
++				    code == 472 || error != ENOENT);
++				if (kfail) {
++					x1s_fail_kept++;
++				}
++				printf("%s %s[%d] syscall %d error %d a %llx %llx %llx %s\n", kfail ? "x1s sysc:" : "x1s sys:", proc->p_comm, pid, code, error,
+ 				    (unsigned long long)uthread->uu_arg[0], (unsigned long long)uthread->uu_arg[1],
+ 				    (unsigned long long)uthread->uu_arg[2], path);
+ 			}
