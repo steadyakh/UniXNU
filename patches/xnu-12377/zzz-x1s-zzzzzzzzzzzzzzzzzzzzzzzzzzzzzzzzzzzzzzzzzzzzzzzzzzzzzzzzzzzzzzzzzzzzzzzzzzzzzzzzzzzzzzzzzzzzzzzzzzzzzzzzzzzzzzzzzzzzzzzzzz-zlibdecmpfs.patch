@@ -1,0 +1,402 @@
+diff --git a/bsd/conf/files b/bsd/conf/files
+index fbf22c4..d175813 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -172,6 +172,7 @@ bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
+ bsd/miscfs/routefs/routefs_ops.c	optional routefs
+ 
+ bsd/kern/decmpfs.c			standard
++bsd/kern/decmpfs_zlib.c			standard
+ 
+ bsd/net/net_stubs.c			standard bound-checks
+ bsd/net/bpf.c				optional bpfilter bound-checks
+diff --git a/bsd/kern/decmpfs.c b/bsd/kern/decmpfs.c
+index 4c4b204..f56161a 100644
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -2364,6 +2364,10 @@ decmpfs_init(void)
+ 
+ 	register_decmpfs_decompressor(CMP_Type1, &Type1Reg);
+ 
++	/* x1s: zlib types 3 and 4 (decmpfs_zlib.c): Apple registers these from a closed kext */
++	extern void decmpfs_zlib_init(void);
++	decmpfs_zlib_init();
++
+ 	ktriage_register_subsystem_strings(KDBG_TRIAGE_SUBSYS_DECMPFS, &ktriage_decmpfs_subsystem_strings);
+ 
+ 	done = 1;
+diff --git a/bsd/kern/decmpfs_zlib.c b/bsd/kern/decmpfs_zlib.c
+new file mode 100644
+index 0000000..8d9369a
+--- /dev/null
++++ b/bsd/kern/decmpfs_zlib.c
+@@ -0,0 +1,369 @@
++/*
++ * x1s: decmpfs compression types 3 and 4 (zlib), for the S20's iOS 27 system volume on HFS+.
++ *
++ * On Apple's systems a closed kernel extension (AppleFSCompressionTypeZlib) registers these; this kernel registers
++ * type 1 only, so without this file a compressed file on HFS+ cannot be read at all (test 216: launchd, errno 45).
++ * Our own APFS driver decoded these itself; HFS+ hands them to decmpfs, which asks the registered decompressor.
++ *
++ * The layout is the one tools/apfs/mkapfs.py (zlib_rsrc) and E:/s20-work/mkhfs/mkhfs.py write, which is Apple's:
++ *   type 3: com.apple.decmpfs = the 16-byte header (magic "cmpf", 3, the uncompressed size), then one zlib stream of
++ *           the whole file, or 0xff and the file stored;
++ *   type 4: the 16-byte header only; the resource fork is an HFS resource fork: at 0 the big-endian offset of its data
++ *           (0x100), there a big-endian 32-bit length, then the body: a little-endian count n and n (offset, length)
++ *           pairs, offsets from the body's start, one per 64 KiB piece of the file, each a zlib stream or 0xff and
++ *           the piece stored.
++ * Every offset and length is checked against what was read; anything else is refused, never guessed at.
++ * Decoded with libdeflate (bsd/miscfs/apfs/apfs_deflate.c, built with the APFS driver), which checks Adler-32.
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/errno.h>
++#include <sys/vnode.h>
++#include <sys/vnode_internal.h>
++#include <sys/xattr.h>
++#include <sys/uio_internal.h>
++#include <sys/decmpfs.h>
++#include <kern/kalloc.h>
++#include <libkern/OSAtomic.h>
++
++#if FS_COMPRESSION
++
++#define ZC_PIECE        65536u
++#define ZC_MAX_SIZE     (1ull << 32)            /* the largest file taken */
++#define ZC_MAX_IN       (ZC_PIECE + ZC_PIECE / 2) /* the largest piece taken: 64 KiB stored, or zlib's worst case */
++#define ZC_HDR          16u                     /* decmpfs_disk_header */
++
++/* libdeflate, compiled into bsd/miscfs/apfs/apfs_deflate.c */
++struct libdeflate_decompressor;
++extern struct libdeflate_decompressor *libdeflate_alloc_decompressor(void);
++extern int libdeflate_zlib_decompress(struct libdeflate_decompressor *d, const void *in, size_t in_nbytes,
++    void *out, size_t out_nbytes_avail, size_t *actual_out_nbytes_ret);
++extern void libdeflate_free_decompressor(struct libdeflate_decompressor *d);
++
++static SInt32 zc_refusals;
++
++static void
++zc_refused(vnode_t vp, const char *what, uint64_t value, int err)
++{
++	if (OSIncrementAtomic(&zc_refusals) >= 16) {
++		return;
++	}
++	char *path = zalloc(ZV_NAMEI);
++	int len = MAXPATHLEN;
++	path[0] = 0;
++	if (vn_getpath(vp, path, &len) != 0) {
++		strlcpy(path, "(no path)", MAXPATHLEN);
++	}
++	printf("x1s decmpfs zlib: %s %llu refused (%d): %s\n", what, value, err, path);
++	zfree(ZV_NAMEI, path);
++}
++
++static uint32_t
++zc_le32(const uint8_t *p)
++{
++	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++static uint32_t
++zc_be32(const uint8_t *p)
++{
++	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
++}
++
++/* One piece: exactly `want` bytes into out, or an error. */
++static int
++zc_piece(const uint8_t *in, size_t in_len, uint8_t *out, size_t want)
++{
++	if (in_len == 0) {
++		return EIO;
++	}
++	if (in[0] == 0xff) {
++		if (in_len - 1 != want) {
++			return EIO;
++		}
++		memcpy(out, in + 1, want);
++		return 0;
++	}
++	struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
++	if (d == NULL) {
++		return ENOMEM;
++	}
++	size_t got = 0;
++	int r = libdeflate_zlib_decompress(d, in, in_len, out, want, &got);
++	libdeflate_free_decompressor(d);
++	return (r == 0 && got == want) ? 0 : EIO;
++}
++
++/* Copy src[0, len) into the vectors from (*index, *at) on. */
++static void
++zc_out(const uint8_t *src, size_t len, int nvec, decmpfs_vector *vec, int *index, user_ssize_t *at)
++{
++	while (len > 0 && *index < nvec) {
++		const user_ssize_t room = vec[*index].size - *at;
++		if (room <= 0) {
++			(*index)++;
++			*at = 0;
++			continue;
++		}
++		const size_t n = (size_t)room < len ? (size_t)room : len;
++		memcpy((uint8_t *)vec[*index].buf + *at, src, n);
++		src += n;
++		len -= n;
++		*at += n;
++	}
++}
++
++static int
++zc_fork_length(vnode_t vp, uint64_t *length)
++{
++	size_t size = 0;
++	int err = vn_getxattr(vp, XATTR_RESOURCEFORK_NAME, NULL, &size, XATTR_NOSECURITY, decmpfs_ctx);
++	*length = size;
++	return err;
++}
++
++static int
++zc_fork_read(vnode_t vp, uint64_t offset, void *buf, size_t len)
++{
++	char uio_buf[UIO_SIZEOF(1)];
++	uio_t uio = uio_createwithbuffer(1, (off_t)offset, UIO_SYSSPACE, UIO_READ, &uio_buf[0], sizeof(uio_buf));
++	uio_addiov(uio, CAST_USER_ADDR_T(buf), len);
++	size_t got = len;
++	int err = vn_getxattr(vp, XATTR_RESOURCEFORK_NAME, uio, &got, XATTR_NOSECURITY, decmpfs_ctx);
++	if (err == 0 && uio_resid(uio) != 0) {
++		err = EIO;
++	}
++	return err;
++}
++
++static uint64_t
++zc_pieces(uint64_t size)
++{
++	return (size + ZC_PIECE - 1) / ZC_PIECE;
++}
++
++/* ---- type 3: the whole file in the attribute */
++
++static int
++zc3_validate(vnode_t vp, __unused vfs_context_t ctx, decmpfs_header *hdr)
++{
++	if (hdr->attr_size <= ZC_HDR || hdr->uncompressed_size > ZC_PIECE * 16) {
++		zc_refused(vp, "an inline file of", hdr->uncompressed_size, EINVAL);
++		return EINVAL;
++	}
++	return 0;
++}
++
++static int
++zc3_fetch(vnode_t vp, __unused vfs_context_t ctx, decmpfs_header *hdr, off_t offset, user_ssize_t size, int nvec,
++    decmpfs_vector *vec, uint64_t *bytes_read)
++{
++	const uint64_t total = hdr->uncompressed_size;
++	uint64_t copied = 0;
++	int err = 0;
++	uint8_t *out = NULL;
++
++	if (offset < 0 || size < 0 || hdr->attr_size <= ZC_HDR || total > ZC_PIECE * 16) {
++		err = EINVAL;
++		goto done;
++	}
++	if ((uint64_t)offset >= total || size == 0) {
++		goto done;
++	}
++	out = kalloc_data((size_t)total, Z_WAITOK);
++	if (out == NULL) {
++		err = ENOMEM;
++		goto done;
++	}
++	err = zc_piece(hdr->attr_bytes, hdr->attr_size - ZC_HDR, out, (size_t)total);
++	if (err != 0) {
++		zc_refused(vp, "an inline file of", total, err);
++		goto done;
++	}
++	const uint64_t end = ((uint64_t)offset + (uint64_t)size < total) ? (uint64_t)offset + (uint64_t)size : total;
++	int index = 0;
++	user_ssize_t at = 0;
++	zc_out(out + offset, (size_t)(end - (uint64_t)offset), nvec, vec, &index, &at);
++	copied = end - (uint64_t)offset;
++done:
++	if (out != NULL) {
++		kfree_data(out, (size_t)total);
++	}
++	if (err == 0 && bytes_read != NULL) {
++		*bytes_read = copied;
++	}
++	return err;
++}
++
++static int
++zc3_free(__unused vnode_t vp, __unused vfs_context_t ctx, __unused decmpfs_header *hdr)
++{
++	return 0;
++}
++
++/* ---- type 4: 64 KiB pieces in the resource fork */
++
++/* Where the body starts in the fork, and its length, checked. */
++static int
++zc4_body(vnode_t vp, uint64_t total, uint64_t *body, uint64_t *body_len)
++{
++	uint64_t fork = 0;
++	uint8_t head[4];
++	uint8_t blen[4];
++	int err = zc_fork_length(vp, &fork);
++	if (err != 0) {
++		return err;
++	}
++	if (fork < 0x100 + 4 || (err = zc_fork_read(vp, 0, head, 4)) != 0) {
++		return err ? err : EINVAL;
++	}
++	const uint64_t data_off = zc_be32(head);
++	if (data_off + 4 > fork || (err = zc_fork_read(vp, data_off, blen, 4)) != 0) {
++		return err ? err : EINVAL;
++	}
++	*body = data_off + 4;
++	*body_len = zc_be32(blen);
++	const uint64_t n = zc_pieces(total);
++	if (*body + *body_len > fork || *body_len < 4 + 8 * n) {
++		return EINVAL;
++	}
++	return 0;
++}
++
++static int
++zc4_validate(vnode_t vp, __unused vfs_context_t ctx, decmpfs_header *hdr)
++{
++	uint64_t body = 0, body_len = 0;
++	uint8_t cnt[4];
++	if (hdr->uncompressed_size > ZC_MAX_SIZE) {
++		zc_refused(vp, "a file of", hdr->uncompressed_size, EFBIG);
++		return EINVAL;
++	}
++	int err = zc4_body(vp, hdr->uncompressed_size, &body, &body_len);
++	if (err == 0) {
++		err = zc_fork_read(vp, body, cnt, 4);
++	}
++	if (err == 0 && zc_le32(cnt) != zc_pieces(hdr->uncompressed_size)) {
++		err = EINVAL;
++	}
++	if (err != 0) {
++		zc_refused(vp, "the fork of a file of", hdr->uncompressed_size, err);
++	}
++	return err;
++}
++
++static int
++zc4_fetch(vnode_t vp, __unused vfs_context_t ctx, decmpfs_header *hdr, off_t offset, user_ssize_t size, int nvec,
++    decmpfs_vector *vec, uint64_t *bytes_read)
++{
++	const uint64_t total = hdr->uncompressed_size;
++	uint64_t copied = 0, body = 0, body_len = 0;
++	uint8_t *table = NULL, *in = NULL, *out = NULL;
++	size_t table_len = 0;
++	int err = 0;
++
++	if (offset < 0 || size < 0 || total > ZC_MAX_SIZE) {
++		err = EINVAL;
++		goto done;
++	}
++	if ((uint64_t)offset >= total || size == 0) {
++		goto done;
++	}
++	const uint64_t end = ((uint64_t)offset + (uint64_t)size < total) ? (uint64_t)offset + (uint64_t)size : total;
++	const uint64_t c0 = (uint64_t)offset / ZC_PIECE, c1 = (end - 1) / ZC_PIECE;
++	err = zc4_body(vp, total, &body, &body_len);
++	if (err != 0) {
++		zc_refused(vp, "the fork of a file of", total, err);
++		goto done;
++	}
++	table_len = (size_t)(8 * (c1 - c0 + 1));
++	table = kalloc_data(table_len, Z_WAITOK);
++	in = kalloc_data(ZC_MAX_IN, Z_WAITOK);
++	out = kalloc_data(ZC_PIECE, Z_WAITOK);
++	if (table == NULL || in == NULL || out == NULL) {
++		err = ENOMEM;
++		goto done;
++	}
++	err = zc_fork_read(vp, body + 4 + 8 * c0, table, table_len);
++	if (err != 0) {
++		goto done;
++	}
++	int index = 0;
++	user_ssize_t at = 0;
++	for (uint64_t c = c0; c <= c1; c++) {
++		const uint64_t from = zc_le32(table + 8 * (c - c0)), len = zc_le32(table + 8 * (c - c0) + 4);
++		const uint64_t start = c * ZC_PIECE;
++		const size_t want = (size_t)((total - start) < ZC_PIECE ? (total - start) : ZC_PIECE);
++		if (len == 0 || len > ZC_MAX_IN || from + len > body_len) {
++			err = EINVAL;
++		} else {
++			err = zc_fork_read(vp, body + from, in, (size_t)len);
++		}
++		if (err == 0) {
++			err = zc_piece(in, (size_t)len, out, want);
++		}
++		if (err != 0) {
++			zc_refused(vp, "piece", c, err);
++			goto done;
++		}
++		const uint64_t a = (uint64_t)offset > start ? (uint64_t)offset : start;
++		const uint64_t b = end < start + want ? end : start + want;
++		zc_out(out + (a - start), (size_t)(b - a), nvec, vec, &index, &at);
++		copied += b - a;
++	}
++done:
++	if (table != NULL) {
++		kfree_data(table, table_len);
++	}
++	if (in != NULL) {
++		kfree_data(in, ZC_MAX_IN);
++	}
++	if (out != NULL) {
++		kfree_data(out, ZC_PIECE);
++	}
++	if (err == 0 && bytes_read != NULL) {
++		*bytes_read = copied;
++	}
++	return err;
++}
++
++static int
++zc4_free(vnode_t vp, __unused vfs_context_t ctx, __unused decmpfs_header *hdr)
++{
++	int err = vn_removexattr(vp, XATTR_RESOURCEFORK_NAME, 0, decmpfs_ctx);
++	return err == ENOATTR ? 0 : err;
++}
++
++SECURITY_READ_ONLY_EARLY(static decmpfs_registration) ZlibAttrReg =
++{
++	.decmpfs_registration = DECMPFS_REGISTRATION_VERSION,
++	.validate          = zc3_validate,
++	.adjust_fetch      = NULL,
++	.fetch             = zc3_fetch,
++	.free_data         = zc3_free,
++	.get_flags         = NULL
++};
++
++SECURITY_READ_ONLY_EARLY(static decmpfs_registration) ZlibRsrcReg =
++{
++	.decmpfs_registration = DECMPFS_REGISTRATION_VERSION,
++	.validate          = zc4_validate,
++	.adjust_fetch      = NULL,
++	.fetch             = zc4_fetch,
++	.free_data         = zc4_free,
++	.get_flags         = NULL
++};
++
++void decmpfs_zlib_init(void);
++
++/* From decmpfs_init(): types 3 and 4, always (a kernel without them cannot read a compressed HFS+ system). */
++void
++decmpfs_zlib_init(void)
++{
++	int e3 = register_decmpfs_decompressor(3, &ZlibAttrReg);
++	int e4 = register_decmpfs_decompressor(4, &ZlibRsrcReg);
++	printf("x1s decmpfs: zlib types 3 and 4 %s\n", (e3 == 0 && e4 == 0) ? "registered" : "NOT registered");
++}
++
++#endif /* FS_COMPRESSION */
