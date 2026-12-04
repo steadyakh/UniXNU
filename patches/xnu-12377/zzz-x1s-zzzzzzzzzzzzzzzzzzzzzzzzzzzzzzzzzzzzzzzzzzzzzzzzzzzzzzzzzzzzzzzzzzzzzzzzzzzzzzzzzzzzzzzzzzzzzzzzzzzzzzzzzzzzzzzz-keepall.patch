@@ -1,0 +1,23 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 042f150..c779e19 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -334,7 +334,17 @@ unix_syscall(
+ 					bool keep = false;
+ 					/* crash reasons are always kept (own budget of 8): uncaught exceptions, assertions (t194) */
+ 					static int x1s_keep_must;
+-					if (x1s_keep_must < 8 && (strnstr(text, "ncaught", sizeof(text)) || strnstr(text, "ssertion failure", sizeof(text)) ||
++					/* boot-arg x1s_keepall=name: every line of that process kept (first 30), whatever it says (t198) */
++					static char x1s_keepall[24];
++					static int x1s_keepall_state, x1s_keepall_n;
++					if (x1s_keepall_state == 0) {
++						x1s_keepall_state = PE_parse_boot_argn("x1s_keepall", x1s_keepall, sizeof(x1s_keepall) - 1) && x1s_keepall[0] ? 2 : 1;
++					}
++					if (x1s_keepall_state == 2 && x1s_keepall_n < 30 &&
++					    strncmp(proc->p_comm, x1s_keepall, strnlen(x1s_keepall, sizeof(x1s_keepall))) == 0) {
++						x1s_keepall_n++;
++						keep = true;
++					} else if (x1s_keep_must < 8 && (strnstr(text, "ncaught", sizeof(text)) || strnstr(text, "ssertion failure", sizeof(text)) ||
+ 					    strnstr(text, "erminating", sizeof(text)) || strnstr(text, "NSInternalInconsistency", sizeof(text)) ||
+ 					    strnstr(text, "NSInvalidArgument", sizeof(text)) || strnstr(text, "*** ", sizeof(text)))) {
+ 						x1s_keep_must++;
