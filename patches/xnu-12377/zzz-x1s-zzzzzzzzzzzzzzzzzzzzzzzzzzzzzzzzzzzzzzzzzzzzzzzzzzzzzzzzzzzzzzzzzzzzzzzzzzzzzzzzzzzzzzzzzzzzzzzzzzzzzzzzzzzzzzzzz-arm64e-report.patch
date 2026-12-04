@@ -1,0 +1,27 @@
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 53f9ce5..5457a3d 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -728,8 +728,21 @@ cpu_init(void)
+ 		/* switch based on CPU's reported architecture */
+ 		switch (cpu_info_p->arm_info.arm_arch) {
+ 		case CPU_ARCH_ARMv8:
+-			cdp->cpu_subtype = CPU_SUBTYPE_ARM64_V8;
++		{
++			/*
++			 * x1s: boot-arg x1s_arm64e=1 reports arm64e (hw.cpusubtype, host_info, processor_info). The S20's cores
++			 * are ARMv8.2 without PAC, so this said arm64 (v8); iOS 27's apps and SpringBoard are arm64e-only (they run
++			 * here through bingrade + the PAC lowering), and LaunchServices refused every app record as
++			 * kLSExecutableIncorrectFormat (-10661) -> SpringBoard "Got nil for _systemAppInfo" (t196-t204).
++			 */
++			static int x1s_arm64e = -1;
++			if (x1s_arm64e < 0) {
++				int v = 0;
++				x1s_arm64e = PE_parse_boot_argn("x1s_arm64e", &v, sizeof(v)) && v ? 1 : 0;
++			}
++			cdp->cpu_subtype = x1s_arm64e ? CPU_SUBTYPE_ARM64E : CPU_SUBTYPE_ARM64_V8;
+ 			break;
++		}
+ 		case CPU_ARCH_ARMv8E:
+ 			cdp->cpu_subtype = CPU_SUBTYPE_ARM64E;
+ 			break;
