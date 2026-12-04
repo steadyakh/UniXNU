@@ -1,0 +1,91 @@
+diff --git a/bsd/miscfs/apfs/apfs_vfsops.c b/bsd/miscfs/apfs/apfs_vfsops.c
+index ede3b42..5319cc4 100644
+--- a/bsd/miscfs/apfs/apfs_vfsops.c
++++ b/bsd/miscfs/apfs/apfs_vfsops.c
+@@ -598,6 +598,14 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
+ 		return error;
+ 	}
+ 	vnode_settag(an->an_vp, VT_OTHER);
++	/*
++	 * x1s: made from an identifier alone (apfs_vget: no parent, no name). Marked multi-path so build_path() asks this
++	 * file system for va_parentid and va_name (apfs_vnop_getattr finds the name in the parent directory) instead of
++	 * giving up on the missing v_name: fsgetpath() and LaunchServices' canonicalization of /System paths (t213).
++	 */
++	if (dvp == NULL && cnp == NULL && obj_id != am->am_root_id) {
++		vnode_setmultipath(an->an_vp);
++	}
+ 
+ 	apfs_lock(am);
+ 	an->an_next = am->am_hash[b];
+diff --git a/bsd/miscfs/apfs/apfs_vnops.c b/bsd/miscfs/apfs/apfs_vnops.c
+index 118dd25..f5e2cd1 100644
+--- a/bsd/miscfs/apfs/apfs_vnops.c
++++ b/bsd/miscfs/apfs/apfs_vnops.c
+@@ -357,6 +357,42 @@ apfs_vnop_lookup(struct vnop_lookup_args *ap)
+ 
+ /* ------------------------------------------------------------------ attributes */
+ 
++/* the name of entry file_id in directory dir_id (x1s: va_name for apfs_vget vnodes) */
++struct apfs_findname_ctx {
++	uint64_t want;
++	char    *out;
++	size_t   size;
++	bool     found;
++};
++
++static int
++apfs_findname_cb(void *ctx, const char *name, size_t name_len, uint64_t file_id, __unused uint8_t d_type)
++{
++	struct apfs_findname_ctx *fc = ctx;
++	if (file_id != fc->want) {
++		return 0;
++	}
++	size_t n = name_len;
++	if (n > 0 && name[n - 1] == '\0') {
++		n--;
++	}
++	if (n + 1 > fc->size) {
++		n = fc->size - 1;
++	}
++	memcpy(fc->out, name, n);
++	fc->out[n] = '\0';
++	fc->found = true;
++	return 1;       /* stop the walk */
++}
++
++static int
++apfs_find_name(struct apfs_mount *am, uint64_t dir_id, uint64_t file_id, char *out, size_t size)
++{
++	struct apfs_findname_ctx fc = { .want = file_id, .out = out, .size = size, .found = false };
++	(void)apfs_readdir(&am->am_vol, dir_id, apfs_findname_cb, &fc);
++	return fc.found ? 0 : ENOENT;
++}
++
+ static int
+ apfs_vnop_getattr(struct vnop_getattr_args *ap)
+ {
+@@ -371,6 +407,24 @@ apfs_vnop_getattr(struct vnop_getattr_args *ap)
+ 	ino = an->an_ino;
+ 	size = an->an_size;
+ 
++	/*
++	 * va_name: build_path() asks for it (with va_parentid) for a vnode that was made by apfs_vget(), i.e. found
++	 * by its identifier with no name (fsgetpath, /.vol, LaunchServices' FSNode canonicalization). Without it the
++	 * path came back empty: lsd "Success canonicalizing file:///System/Library/CoreServices/MobileCoreTypes.bundle
++	 * produced no result" + Error -10817, so nothing in CoreServices (SpringBoard.app) was registered (t213).
++	 * The name is the one the vnode already has, or the entry with this identifier in the parent directory.
++	 */
++	if (VATTR_IS_ACTIVE(vap, va_name) && vap->va_name != NULL && an->an_id != am->am_root_id) {
++		const char *have = vnode_getname(vp);
++		if (have != NULL) {
++			strlcpy(vap->va_name, have, MAXPATHLEN);
++			vnode_putname(have);
++			VATTR_SET_SUPPORTED(vap, va_name);
++		} else if (apfs_find_name(am, an->an_parent, an->an_id, vap->va_name, MAXPATHLEN) == 0) {
++			VATTR_SET_SUPPORTED(vap, va_name);
++		}
++	}
++
+ 	VATTR_RETURN(vap, va_rdev, (dev_t)ino.rdev);
+ 	VATTR_RETURN(vap, va_nlink, vnode_isdir(vp) ? 2 : (uint32_t)(ino.nchildren > 0
+ 	    ? ino.nchildren : 1));
