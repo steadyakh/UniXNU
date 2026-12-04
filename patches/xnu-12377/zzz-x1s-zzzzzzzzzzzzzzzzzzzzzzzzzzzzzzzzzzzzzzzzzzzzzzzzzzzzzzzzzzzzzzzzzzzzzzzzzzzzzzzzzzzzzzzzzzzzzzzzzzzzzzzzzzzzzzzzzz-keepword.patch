@@ -1,0 +1,22 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index c779e19..4323bfe 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -340,7 +340,16 @@ unix_syscall(
+ 					if (x1s_keepall_state == 0) {
+ 						x1s_keepall_state = PE_parse_boot_argn("x1s_keepall", x1s_keepall, sizeof(x1s_keepall) - 1) && x1s_keepall[0] ? 2 : 1;
+ 					}
+-					if (x1s_keepall_state == 2 && x1s_keepall_n < 30 &&
++					/* boot-arg x1s_keepword=word: lines of watched processes that contain it (case as written), first 24 (t205) */
++					static char x1s_keepword[32];
++					static int x1s_keepword_state, x1s_keepword_n;
++					if (x1s_keepword_state == 0) {
++						x1s_keepword_state = PE_parse_boot_argn("x1s_keepword", x1s_keepword, sizeof(x1s_keepword) - 1) && x1s_keepword[0] ? 2 : 1;
++					}
++					if (x1s_keepword_state == 2 && x1s_keepword_n < 24 && strnstr(text, x1s_keepword, sizeof(text))) {
++						x1s_keepword_n++;
++						keep = true;
++					} else if (x1s_keepall_state == 2 && x1s_keepall_n < 30 &&
+ 					    strncmp(proc->p_comm, x1s_keepall, strnlen(x1s_keepall, sizeof(x1s_keepall))) == 0) {
+ 						x1s_keepall_n++;
+ 						keep = true;
