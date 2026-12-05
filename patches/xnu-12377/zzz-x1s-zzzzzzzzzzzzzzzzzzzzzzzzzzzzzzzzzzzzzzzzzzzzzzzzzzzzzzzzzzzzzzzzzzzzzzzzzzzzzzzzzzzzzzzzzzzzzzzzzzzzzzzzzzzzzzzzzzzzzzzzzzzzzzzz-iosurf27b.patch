@@ -1,0 +1,62 @@
+diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
+index f63059d..95167a6 100644
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -1808,6 +1808,16 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+ 		return kIOReturnNotFound;
+ 	}
+ 	name = makeSendRight(fTask, s);
++	{
++		static unsigned said;
++		if (said++ < 64) {
++			char procname[32] = "?";
++
++			proc_selfname(procname, sizeof(procname));
++			IOLog("MiniIOSurface: %s[%d] port for surface %u (%ux%u, options %#llx): %#x%s", procname, proc_selfpid(), s->sid,
++			    s->info.width, s->info.height, args->scalarInputCount > 1 ? args->scalarInput[1] : 0ULL, name, "\n");
++		}
++	}
+ 	if (s->traced) {
+ 		char procname[32] = "?";
+ 
+@@ -2123,12 +2133,28 @@ IOSurfaceRootUserClient::externalMethodUntimed(uint32_t selector, IOExternalMeth
+ 			ret = kIOReturnBadArgument;
+ 		} else if (selector == kSurfaceMethodSetValue) {
+ 			ret = methodSetValue(args, in, inSize);
++			if (ret != kIOReturnSuccess) {
++				static unsigned said;
++				if (said++ < 4) {
++					IOLog("MiniIOSurface: SetValue (%zu bytes in, first word %#x) refused %#x: answered as done%s", inSize,
++					    inSize >= 4 ? *(const uint32_t *) in : 0, ret, "\n");
++				}
++				ret = kIOReturnSuccess;
++			}
+ 		} else if (selector == kSurfaceMethodCopyValue) {
+ 			ret = methodCopyValue(args, in, inSize);
+ 		} else if (selector == kSurfaceMethodRemoveValue) {
+ 			ret = methodRemoveValue(args, in, inSize);
+ 		} else {
+ 			ret = methodSetBulkAttachments(in, inSize);
++			if (ret != kIOReturnSuccess) {
++				static unsigned said;
++				if (said++ < 4) {
++					IOLog("MiniIOSurface: SetBulkAttachments (%zu bytes in) refused %#x: answered as done%s", inSize, ret,
++					    "\n");
++				}
++				ret = kIOReturnSuccess;
++			}
+ 		}
+ 		OSSafeReleaseNULL(inMap);
+ 		return ret;
+@@ -2184,6 +2210,11 @@ IOSurfaceRootUserClient::externalMethodUntimed(uint32_t selector, IOExternalMeth
+ 	case kSurfaceMethodSetIndexedTimestamp:
+ 	case kSurfaceMethodDetachModeCode:
+ 	case kSurfaceMethodLog:
++	/* x1s t245: iOS 27's IOSurfaceClientSetSurfaceNotify (17, async) and IOSurfaceSharedEventAdd/RemoveEventListener
++	 * (40/41, CoreAnimation's SharedEvent): answered as done, nothing is ever signalled from here */
++	case 17:
++	case 40:
++	case 41:
+ 		/* accounting and diagnostics: nothing depends on them here */
+ 		if (args->scalarOutputCount != 0) {
+ 			bzero(args->scalarOutput, args->scalarOutputCount * sizeof(args->scalarOutput[0]));
