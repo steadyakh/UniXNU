@@ -1,0 +1,25 @@
+diff --git a/bsd/dev/hakios.mali.c b/bsd/dev/hakios.mali.c
+index df7aa0a..e0f9eb2 100644
+--- a/bsd/dev/hakios.mali.c
++++ b/bsd/dev/hakios.mali.c
+@@ -831,7 +831,19 @@ step_reset(void)
+ {
+ 	uint32_t tz = 0, clk = 0, cycle = 0;
+ 
+-	if (!writes_land() && PE_parse_boot_argn("mali_cycle", &cycle, sizeof(cycle)) && cycle) {
++	/*
++	 * mali_cycle=2: the G3D domain cycled every boot, as Jesvi's redwood_mali.c power_cycle() does (owner's OK, 5 Dec,
++	 * devices/x1s/ios27/GPU-POWER-PROPOSAL.md). A boot straight from TWRP leaves the domain on with PLL_CON1_PLL_G3D at
++	 * 0x10000001 (the PLL's "off" setting): our writes land, but every job then hangs (x1s t244, and the November
++	 * GOTCHA: GPU_FAULTSTATUS 0x130088, job ACTIVE until the 2 s timeout). mali_cycle=1: only when writes do not land.
++	 */
++	(void)PE_parse_boot_argn("mali_cycle", &cycle, sizeof(cycle));
++	if (cycle >= 2) {
++		say("mali: mali_cycle=2: the G3D domain cycled as Samsung does, whatever the firmware left\n");
++		if (!domain_cycle()) {
++			return false;
++		}
++	} else if (!writes_land() && cycle) {
+ 		if (!domain_cycle()) {
+ 			return false;
+ 		}
