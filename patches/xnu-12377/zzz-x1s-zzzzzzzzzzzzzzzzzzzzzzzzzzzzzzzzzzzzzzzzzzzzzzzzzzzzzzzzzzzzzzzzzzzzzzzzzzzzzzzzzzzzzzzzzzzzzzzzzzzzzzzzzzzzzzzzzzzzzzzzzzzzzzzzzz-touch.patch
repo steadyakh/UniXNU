@@ -879,10 +879,10 @@ index 0000000..d2383bf
 +	}
 +}
 diff --git a/bsd/dev/x1s_gpu_glue.c b/bsd/dev/x1s_gpu_glue.c
-index 62ba4ea..61df480 100644
+index 62ba4ea..7e1aa0f 100644
 --- a/bsd/dev/x1s_gpu_glue.c
 +++ b/bsd/dev/x1s_gpu_glue.c
-@@ -94,13 +94,12 @@ hakios_exynos_acpm_list(void)
+@@ -94,15 +94,9 @@ hakios_exynos_acpm_list(void)
  {
  }
  
@@ -892,15 +892,15 @@ index 62ba4ea..61df480 100644
  
 -/* the timeline log (hakios.input.c in HakiOS): off */
 -void hakios_tl(const char *format, ...) __printflike(1, 2);
-+/* the loader's log, line by line (hakios.input.c's touch_lat lines): nowhere here */
-+void loader_log_line(const char *line);
- void
+-void
 -hakios_tl(__unused const char *format, ...)
-+loader_log_line(__unused const char *line)
- {
- }
+-{
+-}
++/* loader_log_line: in x1s_mini_shim.c */
  
-@@ -127,3 +126,5 @@ void hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t b
+ /* the Adreno half of the GPU service (hakios.adreno.c): there is no Adreno on this phone */
+ uint32_t gpu_log;
+@@ -127,3 +121,5 @@ void hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t b
  }
  void hakios_gpu_report(__unused const char *why) {}
  void hakios_gpu_stop(void) {}
