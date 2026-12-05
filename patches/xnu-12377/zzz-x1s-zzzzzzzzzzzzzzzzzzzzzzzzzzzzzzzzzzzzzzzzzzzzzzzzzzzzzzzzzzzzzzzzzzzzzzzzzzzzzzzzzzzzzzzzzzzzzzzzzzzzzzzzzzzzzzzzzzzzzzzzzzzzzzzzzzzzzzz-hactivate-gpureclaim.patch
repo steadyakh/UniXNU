@@ -1,0 +1,49 @@
+diff --git a/iokit/Kernel/hakios.gpu.cpp b/iokit/Kernel/hakios.gpu.cpp
+index d32555a..81db55b 100644
+--- a/iokit/Kernel/hakios.gpu.cpp
++++ b/iokit/Kernel/hakios.gpu.cpp
+@@ -877,6 +877,22 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
+ 	/* (the memory comes zeroed, and making it write-combined pushes the zeroes out of the cache) */
+ 	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
+ 	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
++	if (memory == NULL && fKeptBytes > 0) {
++		/* x1s: flush cached/kept GPU buffers under memory pressure (often 40-77 MB wired) and retry once */
++		uint64_t freed_mb = fKeptBytes >> 20;
++		IOLockLock(gGPULock);
++		for (uint32_t i = 0; i < GPU_KEPT; i++) {
++			if (fKept[i].memory != NULL) {
++				dropKept(&fKept[i]);
++			}
++		}
++		IOLockUnlock(gGPULock);
++		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
++		    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
++		if (memory != NULL) {
++			IOLog("HakiosGPU: reclaimed %llu MB kept buffers for a %llu-byte allocation\n", freed_mb, size);
++		}
++	}
+ 	if (memory == NULL) {
+ 		{
+ 			extern unsigned int vm_page_free_count, vm_page_wire_count;
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 90311e1..ab7a08a 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -699,6 +699,17 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 			x1s_display_started = true;
+ 			MiniIOSurfaceStart_c();
+ 			MiniIOMobileFramebufferStart_c();
++			/* x1s (from ios-b1lte/ios-herolte26): complete the /chosen (0,0,1,1) dev-board tuple so
++			 * mobileactivationd takes its native local Hactivation branch (Activated -> skips Setup). */
++			if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
++				uint32_t z = 0, o = 1;
++				chosen->setProperty("certificate-production-status", &z, sizeof(z));
++				chosen->setProperty("effective-production-status-ap", &z, sizeof(z));
++				chosen->setProperty("certificate-security-mode", &o, sizeof(o));
++				chosen->setProperty("effective-security-mode-sep", &o, sizeof(o));
++				chosen->release();
++				IOLog("x1s chosen: Hactivation tuple (0,0,1,1) set\n");
++			}
+ 		}
+ 		/* x1s: the personas launchd's skipped usermanagerd boot task would register */
+ 		extern void x1s_personas_init(void);
