@@ -2423,10 +2423,10 @@ index 0000000..343c857
 +}
 diff --git a/bsd/dev/redwood_ufshc.c b/bsd/dev/redwood_ufshc.c
 new file mode 100644
-index 0000000..4943875
+index 0000000..b9c6167
 --- /dev/null
 +++ b/bsd/dev/redwood_ufshc.c
-@@ -0,0 +1,2117 @@
+@@ -0,0 +1,2118 @@
 +/*
 + * The phone's UFS host controller, driven from this kernel -- read only, next to UEFI's driver.
 + *
@@ -2477,6 +2477,7 @@ index 0000000..4943875
 + * buffers are this kernel's memory, cleaned and invalidated around every read.
 + */
 +#include <kern/clock.h>
++#include <vm/vm_kern_xnu.h>
 +#include <kern/locks.h>
 +#include <kern/thread.h>
 +#include <os/atomic_private.h>
@@ -4607,7 +4608,7 @@ index 1dc75a0..a835886 100644
  
  /* loader_log_line: in x1s_mini_shim.c */
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-index ab7a08a..113b3a5 100644
+index ab7a08a..23f32d9 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
 @@ -902,6 +902,19 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
@@ -4615,7 +4616,7 @@ index ab7a08a..113b3a5 100644
  	}
  
 +	if (strcmp(rdBootVar, "ufs_root") == 0) {
-+		extern "C" dev_t redwood_ufs_root(void);
++		extern dev_t redwood_ufs_root(void);
 +		OSSafeReleaseNULL(matching);
 +		*root = redwood_ufs_root();
 +		if (*root != NODEV) {
