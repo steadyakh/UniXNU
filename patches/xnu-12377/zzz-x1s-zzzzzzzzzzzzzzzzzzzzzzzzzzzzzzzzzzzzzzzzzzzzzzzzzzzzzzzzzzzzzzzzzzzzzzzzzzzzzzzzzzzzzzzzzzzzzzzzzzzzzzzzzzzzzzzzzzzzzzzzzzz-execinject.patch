@@ -1,8 +1,8 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index f9fcb0e..36f8c26 100644
+index f9fcb0e..0d9cf2e 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -6782,6 +6782,67 @@ bad:
+@@ -6782,6 +6782,64 @@ bad:
   * Note:	The argument and environment vectors are user space pointers
   *		to arrays of user space pointers.
   */
@@ -33,21 +33,18 @@ index f9fcb0e..36f8c26 100644
 +		size_t liblen;
 +		bool matched = false;
 +
-+		while (*p == ' ' || *p == ';' || *p == '
-+' || *p == '	') {
++		while (*p == ' ' || *p == ';' || *p == '\n' || *p == '\t') {
 +			p++;
 +		}
 +		library = p;
-+		while (*p != 0 && *p != ' ' && *p != ';' && *p != '
-+' && *p != '	') {
++		while (*p != 0 && *p != ' ' && *p != ';' && *p != '\n' && *p != '\t') {
 +			p++;
 +		}
 +		liblen = (size_t)(p - library);
-+		while (*p == ' ' || *p == '	') {
++		while (*p == ' ' || *p == '\t') {
 +			const char *word = ++p;
 +
-+			while (*p != 0 && *p != ' ' && *p != ';' && *p != '
-+' && *p != '	') {
++			while (*p != 0 && *p != ' ' && *p != ';' && *p != '\n' && *p != '\t') {
 +				p++;
 +			}
 +			if (!matched && (size_t)(p - word) == namelen && liblen != 0 && strncmp(word, name, namelen) == 0) {
@@ -70,7 +67,7 @@ index f9fcb0e..36f8c26 100644
  __attribute__((noinline))
  static int
  exec_extract_strings(struct image_params *imgp)
-@@ -7002,6 +7063,25 @@ exec_extract_strings(struct image_params *imgp)
+@@ -7002,6 +7060,24 @@ exec_extract_strings(struct image_params *imgp)
  		}
  	}
  
@@ -88,8 +85,7 @@ index f9fcb0e..36f8c26 100644
 +		    imgp->ip_argspace >= new_ptr_size) {
 +			imgp->ip_argspace -= new_ptr_size;
 +			imgp->ip_envc++;
-+			printf("x1s inject: %s gets %s
-+", base, x1s_env + strlen("DYLD_INSERT_LIBRARIES="));
++			printf("x1s inject: %s gets %s\n", base, x1s_env + strlen("DYLD_INSERT_LIBRARIES="));
 +		}
 +	}
 +
