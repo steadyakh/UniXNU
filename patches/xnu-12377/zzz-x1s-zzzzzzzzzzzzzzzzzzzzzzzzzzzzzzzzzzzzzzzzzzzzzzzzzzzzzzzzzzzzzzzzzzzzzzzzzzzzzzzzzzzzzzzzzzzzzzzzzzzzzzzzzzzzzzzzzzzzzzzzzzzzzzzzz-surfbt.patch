@@ -1,24 +1,30 @@
 diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
-index 95167a6..d022aca 100644
+index 95167a6..d4a4dd7 100644
 --- a/iokit/Kernel/MiniIOSurface.cpp
 +++ b/iokit/Kernel/MiniIOSurface.cpp
-@@ -1729,6 +1729,10 @@ IOSurfaceRootUserClient::methodLookupFromPort(IOExternalMethodArguments * args)
+@@ -1305,6 +1305,7 @@ resultSize(const MiniIOSurface * s)
+ }
+ 
+ /* set by methodInit when the framework asks for the iOS 18+ limits (0x28 bytes): it reads the iOS 18 result too */
++extern "C" void x1s_user_backtrace_tag(const char *tag);
+ static bool gSurfaceLayout18;
+ 
+ static void
+@@ -1729,6 +1730,9 @@ IOSurfaceRootUserClient::methodLookupFromPort(IOExternalMethodArguments * args)
  			char procname[32] = "?";
  
  			proc_selfname(procname, sizeof(procname));
 +			if (said <= 4) {
-+				extern "C" void x1s_user_backtrace_tag(const char *tag);
 +				x1s_user_backtrace_tag("surface lookup from port");
 +			}
  			traceLine("MiniIOSurface: %s[%d] looked up a surface from port %#llx: %s\n", procname, proc_selfpid(),
  			    args->scalarInput[0], ret != kIOReturnSuccess ? "no object behind the port" : obj ? "not a surface's port" :
  			    "no surface");
-@@ -1814,6 +1818,10 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+@@ -1814,6 +1818,9 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
  			char procname[32] = "?";
  
  			proc_selfname(procname, sizeof(procname));
 +			if (s->info.width >= 1000 && said <= 24) {
-+				extern "C" void x1s_user_backtrace_tag(const char *tag);
 +				x1s_user_backtrace_tag("surface port made");
 +			}
  			IOLog("MiniIOSurface: %s[%d] port for surface %u (%ux%u, options %#llx): %#x%s", procname, proc_selfpid(), s->sid,
