@@ -1,0 +1,13 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 815fa31..6d4dcf0 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -393,7 +393,7 @@ unix_syscall(
+ 		/* stderr of the named processes (os_log text with OS_ACTIVITY_DT_MODE, see kern_exec.c) */
+ 		static int x1s_err_lines;
+ 		if (x1s_names_state == 2 && (code == 4 || code == 397 || code == 121 || code == 412) &&
+-		    (uthread->uu_arg[0] == 2 || uthread->uu_arg[0] == 1) && x1s_err_lines < 4000) {
++		    (uthread->uu_arg[0] == 2 || uthread->uu_arg[0] == 1) && x1s_err_lines < 16000) {
+ 			const char *n = x1s_names;
+ 			bool hit = false;
+ 			while (*n && !hit) {
