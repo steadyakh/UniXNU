@@ -1,0 +1,98 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index f9fcb0e..36f8c26 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6782,6 +6782,67 @@ bad:
+  * Note:	The argument and environment vectors are user space pointers
+  *		to arrays of user space pointers.
+  */
++/*
++ * x1s (from HakiOS's kern.exec_inject): the sysctl holds "LIBRARY NAME NAME ... [; LIBRARY NAME ...]"; a program whose
++ * file name is one of the NAMEs is started with DYLD_INSERT_LIBRARIES=LIBRARY (several joined with ":"). launchd will
++ * not pass DYLD_ variables from a job, so the kernel adds this one. The redwood init fills it from etc/inject.conf
++ * (libredwood-sb.dylib into SpringBoard: Metal's unsupported MPS kernels return nil instead of aborting). dyld honours
++ * it because kern_minimac.c answers AMFI's dyld policy with allow-all.
++ */
++static char x1s_exec_inject_conf[1024];
++SYSCTL_STRING(_kern, OID_AUTO, exec_inject, CTLFLAG_RW | CTLFLAG_LOCKED, x1s_exec_inject_conf,
++    sizeof(x1s_exec_inject_conf), "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
++
++static bool
++x1s_exec_inject_env(const char *name, char *env, size_t size)
++{
++	const char *p = x1s_exec_inject_conf;
++	size_t namelen = strlen(name), used;
++	bool any = false;
++
++	if (*p == 0 || namelen == 0) {
++		return false;
++	}
++	used = strlcpy(env, "DYLD_INSERT_LIBRARIES=", size);
++	while (*p != 0) {
++		const char *library;
++		size_t liblen;
++		bool matched = false;
++
++		while (*p == ' ' || *p == ';' || *p == '
++' || *p == '	') {
++			p++;
++		}
++		library = p;
++		while (*p != 0 && *p != ' ' && *p != ';' && *p != '
++' && *p != '	') {
++			p++;
++		}
++		liblen = (size_t)(p - library);
++		while (*p == ' ' || *p == '	') {
++			const char *word = ++p;
++
++			while (*p != 0 && *p != ' ' && *p != ';' && *p != '
++' && *p != '	') {
++				p++;
++			}
++			if (!matched && (size_t)(p - word) == namelen && liblen != 0 && strncmp(word, name, namelen) == 0) {
++				matched = true;
++			}
++		}
++		if (matched && used + 1 + liblen < size) {
++			if (any) {
++				env[used++] = ':';
++			}
++			memcpy(env + used, library, liblen);
++			used += liblen;
++			env[used] = 0;
++			any = true;
++		}
++	}
++	return any;
++}
++
+ __attribute__((noinline))
+ static int
+ exec_extract_strings(struct image_params *imgp)
+@@ -7002,6 +7063,25 @@ exec_extract_strings(struct image_params *imgp)
+ 		}
+ 	}
+ 
++	/* x1s: the library the redwood init asked for (kern.exec_inject, see x1s_exec_inject_env) */
++	if (x1s_exec_inject_conf[0] != 0 && imgp->ip_strings != NULL) {
++		char x1s_env[512];
++		const char *base = imgp->ip_strings;
++		for (const char *c = imgp->ip_strings; *c; c++) {
++			if (*c == '/') {
++				base = c + 1;
++			}
++		}
++		if (x1s_exec_inject_env(base, x1s_env, sizeof(x1s_env)) &&
++		    exec_add_user_string(imgp, CAST_USER_ADDR_T(x1s_env), UIO_SYSSPACE, TRUE) == 0 &&
++		    imgp->ip_argspace >= new_ptr_size) {
++			imgp->ip_argspace -= new_ptr_size;
++			imgp->ip_envc++;
++			printf("x1s inject: %s gets %s
++", base, x1s_env + strlen("DYLD_INSERT_LIBRARIES="));
++		}
++	}
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
