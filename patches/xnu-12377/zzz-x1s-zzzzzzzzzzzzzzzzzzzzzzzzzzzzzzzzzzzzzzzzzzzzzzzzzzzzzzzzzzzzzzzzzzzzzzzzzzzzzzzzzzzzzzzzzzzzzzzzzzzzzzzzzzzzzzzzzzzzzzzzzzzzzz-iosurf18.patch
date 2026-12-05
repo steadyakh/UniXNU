@@ -1,0 +1,159 @@
+diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
+index db9ecf4..f63059d 100644
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -1304,6 +1304,21 @@ resultSize(const MiniIOSurface * s)
+ 	return (uint32_t) (sizeof(struct minisurf_result) + planes * sizeof(struct minisurf_plane));
+ }
+ 
++/* set by methodInit when the framework asks for the iOS 18+ limits (0x28 bytes): it reads the iOS 18 result too */
++static bool gSurfaceLayout18;
++
++static void
++put32at(uint8_t * p, uint32_t off, uint32_t v)
++{
++	memcpy(p + off, &v, 4);
++}
++
++static void
++put64at(uint8_t * p, uint32_t off, uint64_t v)
++{
++	memcpy(p + off, &v, 8);
++}
++
+ /* Describe the surface to the client. known: it has the surface already, do not build a second view. */
+ IOReturn
+ IOSurfaceRootUserClient::returnSurface(struct minisurf_client_ref * ref, bool known, IOExternalMethodArguments * args)
+@@ -1313,6 +1328,57 @@ IOSurfaceRootUserClient::returnSurface(struct minisurf_client_ref * ref, bool kn
+ 	struct minisurf_result * r = (struct minisurf_result *) args->structureOutput;
+ 	mach_vm_address_t address = ref->map->getAddress();
+ 
++	if (gSurfaceLayout18) {
++		/*
++		 * iOS 18+ (iOS 27's IOSurfaceClientGet*: the result at IOSurfaceClient + 0x70; width +0x28, pixel format
++		 * +0x48, plane count +0x58, plane i at +0x88 + i * 0x98, its bytes per row at +0x20, compressed flag +0x6c;
++		 * as ios-herolte's 0159-ios18-iosurface-result-layout):
++		 *   0x00 base  0x08 shared page  0x10 aux  0x18 id u32  0x20 allocSize u64  0x28 width u64  0x30 height u64
++		 *   0x38 bytesPerRow u64  0x40 offset u64  0x48 pixelFormat u32  0x58 planeCount u32  0x60 bytesPerElement u16
++		 *   0x62 elementWidth u8  0x63 elementHeight u8  0x64 cacheMode u32  0x70 parentID u32  0x74 slice count u32
++		 *   plane (0x98): 0x00 width u64  0x08 height u64  0x18 offset u64  0x20 bytesPerRow u64  0x28 size u64, then
++		 *   the iOS 16 plane's bytes from 0x18 (bytes per element, components, compression, extended pixels) at 0x30
++		 */
++		uint32_t planes = s->info.planeCount ? s->info.planeCount : 1;
++		uint32_t size18 = 0x88 + planes * 0x98;
++		uint8_t * o = (uint8_t *) args->structureOutput;
++
++		if (o == NULL || args->structureOutputSize < size18 || planes > MINISURF_MAX_PLANES) {
++			return kIOReturnBadArgument;
++		}
++		bzero(o, size18);
++		put64at(o, 0x00, known ? ~0ULL : s->client == NULL ? address + PAGE_SIZE :
++		    ref->pixelMap != NULL ? ref->pixelMap->getAddress() : s->clientAddress);
++		put64at(o, 0x08, address);
++		put64at(o, 0x10, address + MINISURF_AUX_OFFSET);
++		put32at(o, 0x18, s->info.sid);
++		put64at(o, 0x20, s->info.allocSize);
++		put64at(o, 0x28, s->info.width);
++		put64at(o, 0x30, s->info.height);
++		put64at(o, 0x38, s->info.bytesPerRow);
++		put64at(o, 0x40, s->info.offset);
++		put32at(o, 0x48, s->info.pixelFormat);
++		put32at(o, 0x58, s->info.planeCount);
++		memcpy(o + 0x60, &s->info.bytesPerElement, 2);
++		o[0x62] = s->info.elementWidth;
++		o[0x63] = s->info.elementHeight;
++		put32at(o, 0x64, s->info.cacheMode);
++		put32at(o, 0x70, s->info.parentID);
++		put32at(o, 0x74, s->info.sliceCount ? s->info.sliceCount : 1);
++		for (uint32_t i = 0; i < planes; i++) {
++			uint8_t * p = o + 0x88 + i * 0x98;
++			const struct minisurf_plane * pl = &s->planes[i];
++
++			put64at(p, 0x00, pl->width);
++			put64at(p, 0x08, pl->height);
++			put64at(p, 0x18, pl->offset);
++			put64at(p, 0x20, pl->bytesPerRow);
++			put64at(p, 0x28, pl->size);
++			memcpy(p + 0x30, (const uint8_t *) pl + 0x18, sizeof(*pl) - 0x18);
++		}
++		args->structureOutputSize = size18;
++		return kIOReturnSuccess;
++	}
+ 	if (r == NULL || args->structureOutputSize < size) {
+ 		return kIOReturnBadArgument;
+ 	}
+@@ -1418,6 +1484,40 @@ IOSurfaceRootUserClient::methodWrapClientImage(IOExternalMethodArguments * args)
+ IOReturn
+ IOSurfaceRootUserClient::methodInit(IOExternalMethodArguments * args)
+ {
++	/*
++	 * iOS 16 asked for 0x18 bytes, the version (1) in the u16 at 0x16. iOS 18 and later (iOS 27's
++	 * __ioSurfaceConnectInternal_block_invoke: selector 13, 0x28 bytes out, then `ldrh w8, [x20, #0x22]; cmp w8, #1`)
++	 * ask for 0x28 and want the version at 0x22; anything else is "IOSurface.framework versus IOSurface.kext version
++	 * mismatch", the connection is closed and every IOSurface create fails ("IOSurface open failed", t242: no display
++	 * surface, so CoreAnimation never had anything to draw into). Layout as ios-herolte's 0157-ios18-iosurface-limits-v2:
++	 *   +0x00 u32 alignment-1 (offsets, plane bases)   +0x04 u32 alignment-1 (bytes per row)
++	 *   +0x08 u64 most bytes per row   +0x10 u64 widest   +0x18 u64 tallest   +0x20 u8 flags   +0x22 u16 version
++	 */
++	uint8_t reply[0x28];
++
++	if (args->structureOutput == NULL || args->structureOutputSize < 0x18) {
++		return kIOReturnBadArgument;
++	}
++	bzero(reply, sizeof(reply));
++	if (args->structureOutputSize >= 0x28) {
++		uint32_t a = (uint32_t) PAGE_MASK, r = MINISURF_ROW_ALIGN - 1;
++		uint64_t row = (uint64_t) MINISURF_MAX_DIMENSION * 16, dim = MINISURF_MAX_DIMENSION;
++		uint16_t version = 1;
++
++		memcpy(reply + 0x00, &a, 4);
++		memcpy(reply + 0x04, &r, 4);
++		memcpy(reply + 0x08, &row, 8);
++		memcpy(reply + 0x10, &dim, 8);
++		memcpy(reply + 0x18, &dim, 8);
++		memcpy(reply + 0x22, &version, 2);
++		memcpy(args->structureOutput, reply, 0x28);
++		args->structureOutputSize = 0x28;
++		if (!gSurfaceLayout18) {
++			gSurfaceLayout18 = true;
++			IOLog("MiniIOSurface: iOS 18+ IOSurface.framework (0x28-byte limits): results in its layout\n");
++		}
++		return kIOReturnSuccess;
++	}
+ 	struct {
+ 		uint32_t allocAlignMask;
+ 		uint32_t rowAlignMask;
+@@ -1426,21 +1526,18 @@ IOSurfaceRootUserClient::methodInit(IOExternalMethodArguments * args)
+ 		uint32_t maxHeight;
+ 		uint16_t reserved;
+ 		uint16_t version;
+-	} reply;
+-
+-	static_assert(sizeof(reply) == 0x18, "init reply");
+-	if (args->structureOutput == NULL || args->structureOutputSize < sizeof(reply)) {
+-		return kIOReturnBadArgument;
+-	}
+-	reply.allocAlignMask = (uint32_t) PAGE_MASK;
+-	reply.rowAlignMask = MINISURF_ROW_ALIGN - 1;
+-	reply.maxBytesPerRow = MINISURF_MAX_DIMENSION * 16;
+-	reply.maxWidth = MINISURF_MAX_DIMENSION;
+-	reply.maxHeight = MINISURF_MAX_DIMENSION;
+-	reply.reserved = 0;
+-	reply.version = 1;
+-	memcpy(args->structureOutput, &reply, sizeof(reply));
+-	args->structureOutputSize = sizeof(reply);
++	} old;
++
++	static_assert(sizeof(old) == 0x18, "init reply");
++	old.allocAlignMask = (uint32_t) PAGE_MASK;
++	old.rowAlignMask = MINISURF_ROW_ALIGN - 1;
++	old.maxBytesPerRow = MINISURF_MAX_DIMENSION * 16;
++	old.maxWidth = MINISURF_MAX_DIMENSION;
++	old.maxHeight = MINISURF_MAX_DIMENSION;
++	old.reserved = 0;
++	old.version = 1;
++	memcpy(args->structureOutput, &old, sizeof(old));
++	args->structureOutputSize = sizeof(old);
+ 	return kIOReturnSuccess;
+ }
+ 
