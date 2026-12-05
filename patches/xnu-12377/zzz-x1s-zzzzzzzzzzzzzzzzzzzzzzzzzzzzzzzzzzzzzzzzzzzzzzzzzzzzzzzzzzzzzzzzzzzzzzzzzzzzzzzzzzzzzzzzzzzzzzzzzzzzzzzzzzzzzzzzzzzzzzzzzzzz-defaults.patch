@@ -1,0 +1,45 @@
+diff --git a/bsd/dev/arm/x1s_usb.c b/bsd/dev/arm/x1s_usb.c
+index 38eff89..36a7867 100644
+--- a/bsd/dev/arm/x1s_usb.c
++++ b/bsd/dev/arm/x1s_usb.c
+@@ -503,8 +503,9 @@ x1s_usb_phy_on(void)
+ void
+ x1s_usb_start(void)
+ {
+-	int on = 0;
+-	if (!PE_parse_boot_argn("x1s_usb", &on, sizeof(on)) || !on) {
++	int on = 1;     /* 5 Dec: default on (the owner-approved PHY power-on, used every test since t207); x1s_usb=0 turns it off */
++	PE_parse_boot_argn("x1s_usb", &on, sizeof(on));
++	if (!on) {
+ 		return;
+ 	}
+ 	ud.dwc = ml_io_map(X1S_DWC_PA, X1S_DWC_SIZE);
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index c823611..da3bf91 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -706,7 +706,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 		if (!x1s_personas_done) {
+ 			x1s_personas_done = true;
+ 			/* x1s_personas=0: leave them to usermanagerd's boot task (runs when not in restore mode) */
+-			int x1s_pers = 1;
++			int x1s_pers = 0;	/* 5 Dec: default 0 (1 broke installd in t219-t222); x1s_personas=1 for the old kernel personas */
+ 			PE_parse_boot_argn("x1s_personas", &x1s_pers, sizeof(x1s_pers));
+ 			if (x1s_pers != 0 && x1s_pers != 4) {
+ 				x1s_personas_init();
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 5457a3d..8152835 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -737,8 +737,9 @@ cpu_init(void)
+ 			 */
+ 			static int x1s_arm64e = -1;
+ 			if (x1s_arm64e < 0) {
+-				int v = 0;
+-				x1s_arm64e = PE_parse_boot_argn("x1s_arm64e", &v, sizeof(v)) && v ? 1 : 0;
++				int v = 1;     /* 5 Dec: default on (always used since t196); x1s_arm64e=0 for plain arm64 */
++				PE_parse_boot_argn("x1s_arm64e", &v, sizeof(v));
++				x1s_arm64e = v ? 1 : 0;
+ 			}
+ 			cdp->cpu_subtype = x1s_arm64e ? CPU_SUBTYPE_ARM64E : CPU_SUBTYPE_ARM64_V8;
+ 			break;
