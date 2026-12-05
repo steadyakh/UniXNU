@@ -1,8 +1,26 @@
+diff --git a/bsd/dev/redwood_ufs.c b/bsd/dev/redwood_ufs.c
+index 009ce5a..68761e7 100644
+--- a/bsd/dev/redwood_ufs.c
++++ b/bsd/dev/redwood_ufs.c
+@@ -2052,6 +2052,13 @@ ufs_var_publish(uint64_t first_block, uint64_t blocks)
+ 
+ void redwood_ufs_init(void);
+ dev_t redwood_ufs_root(void);
++int redwood_is_ufs_root(dev_t dev);
++
++int
++redwood_is_ufs_root(dev_t dev)
++{
++	return ufs_root_dev != NODEV && dev == ufs_root_dev;
++}
+ 
+ /* The root's device (IOFindBSDRoot, before the root is mounted), or NODEV and why said */
+ dev_t
 diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
-index 5c310f9..a1257b7 100644
+index 5c310f9..1df4499 100644
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
-@@ -1091,6 +1091,18 @@ retry:
+@@ -1091,6 +1091,19 @@ retry:
  		}
  #endif
  
@@ -11,9 +29,10 @@ index 5c310f9..a1257b7 100644
 +		 * mount_hfs tries to remount '/' read-write, keep it MNT_RDONLY
 +		 * so boot continues without ever enabling UFS writes.
 +		 */
++		extern int redwood_is_ufs_root(dev_t dev);
 +		if ((flags & MNT_RDONLY) == 0 &&
-+		    (strcmp(vp->v_mount->mnt_vfsstat.f_mntfromname, "/dev/ufs_root") == 0 ||
-+		     strcmp(vp->v_mount->mnt_vfsstat.f_mntfromname, "ufs_root") == 0)) {
++		    vp->v_mount->mnt_devvp != NULLVP &&
++		    redwood_is_ufs_root(vp->v_mount->mnt_devvp->v_rdev)) {
 +			printf("x1s: keeping read-only ufs_root on MNT_UPDATE of '/'\n");
 +			flags |= MNT_RDONLY;
 +		}
