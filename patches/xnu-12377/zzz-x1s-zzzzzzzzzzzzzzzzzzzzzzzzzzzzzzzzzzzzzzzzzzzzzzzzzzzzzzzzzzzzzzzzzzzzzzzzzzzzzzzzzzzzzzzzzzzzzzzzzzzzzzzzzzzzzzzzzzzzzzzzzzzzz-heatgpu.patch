@@ -1,0 +1,80 @@
+diff --git a/bsd/dev/x1s_gpu_glue.c b/bsd/dev/x1s_gpu_glue.c
+index 4ecfebe..62ba4ea 100644
+--- a/bsd/dev/x1s_gpu_glue.c
++++ b/bsd/dev/x1s_gpu_glue.c
+@@ -4,8 +4,8 @@
+  * which this kernel does not have.
+  *
+  * - The GPU's temperature comes from the heat guard (drivers/ArmCpu heatguard.inc), which already asks the
+- *   APM for every zone once a second: x1s_heat_zone[]. The GPU driver never talks to the APM's temperature
+- *   channel itself, so there is one writer on that queue.
++ *   APM for every zone once a second and reports here (x1s_heat_report). The GPU driver never talks to the APM's
++ *   temperature channel itself, so there is one writer on that queue.
+  * - Messages to the APM (DVFS) are refused (ENODEV) for now: the GPU stays at the clock it is given, and
+  *   its governor does nothing.
+  * - The Adreno half of the GPU service answers "no GPU": this phone has none.
+@@ -19,15 +19,47 @@
+ #include <sys/systm.h>
+ 
+ /*
+- * The GPU's temperature. The heat guard (drivers/ArmCpu heatguard.inc) reads every zone once a second, but it is a
+- * kext of its own and its x1s_heat_zone[] cannot be linked from here. Until it hands its readings to the kernel,
+- * the answer is "not known" -- and with no temperature the Mali driver refuses to power the GPU on (its own rule).
++ * The GPU's temperature. The heat guard (drivers/ArmCpu heatguard.inc) reads every zone once a second and hands its
++ * readings here (x1s_heat_report(), exported to it through config/Private.arm64.exports). A reading older than 3 s
++ * counts as "not known" -- and with no temperature the Mali driver refuses to power the GPU on (its own rule). The
++ * first time it is asked, it waits up to 5 s for the guard's first reading.
+  */
++#include <kern/clock.h>
++#include <mach/mach_time.h>
++
++static volatile int32_t x1s_g3d_celsius = -1;
++static volatile uint64_t x1s_g3d_at;
++
++void x1s_heat_report(const int32_t *zones, uint32_t count);
++void
++x1s_heat_report(const int32_t *zones, uint32_t count)
++{
++	if (zones != NULL && count > 3) {
++		x1s_g3d_celsius = zones[3];
++		x1s_g3d_at = mach_absolute_time();
++	}
++}
++
+ int hakios_exynos_temperature(uint32_t zone);
+ int
+-hakios_exynos_temperature(__unused uint32_t zone)
++hakios_exynos_temperature(uint32_t zone)
+ {
+-	return -1;
++	uint64_t ns = 0;
++
++	if (zone != 3) {
++		return -1;
++	}
++	for (int waited = 0; x1s_g3d_at == 0 && waited < 500; waited++) {
++		delay_for_interval(10, NSEC_PER_MSEC);
++	}
++	if (x1s_g3d_at == 0) {
++		return -1;
++	}
++	absolutetime_to_nanoseconds(mach_absolute_time() - x1s_g3d_at, &ns);
++	if (ns > 3 * NSEC_PER_SEC) {
++		return -1;
++	}
++	return x1s_g3d_celsius;
+ }
+ 
+ /* the HakiOS loader's log and return path (loader_return.c), used only by the mali_return= and log options */
+diff --git a/config/Private.arm64.exports b/config/Private.arm64.exports
+index f767c86..529574e 100644
+--- a/config/Private.arm64.exports
++++ b/config/Private.arm64.exports
+@@ -84,6 +84,7 @@ _ml_lockdown_handler_register
+ _ml_page_protection_type
+ _ml_static_ptovirt
+ _ml_static_vtop
++_x1s_heat_report
+ _ml_static_mfree
+ _ml_update_cluster_wfe_recommendation
+ _mach_bridge_recv_timestamps
