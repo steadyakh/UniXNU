@@ -1,0 +1,23 @@
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 5c310f9..a1257b7 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -1091,6 +1091,18 @@ retry:
+ 		}
+ #endif
+ 
++		/*
++		 * x1s: /dev/ufs_root is strictly read-only. If launchd's
++		 * mount_hfs tries to remount '/' read-write, keep it MNT_RDONLY
++		 * so boot continues without ever enabling UFS writes.
++		 */
++		if ((flags & MNT_RDONLY) == 0 &&
++		    (strcmp(vp->v_mount->mnt_vfsstat.f_mntfromname, "/dev/ufs_root") == 0 ||
++		     strcmp(vp->v_mount->mnt_vfsstat.f_mntfromname, "ufs_root") == 0)) {
++			printf("x1s: keeping read-only ufs_root on MNT_UPDATE of '/'\n");
++			flags |= MNT_RDONLY;
++		}
++
+ 		/*
+ 		 * See 7392553 for more details on why this check exists.
+ 		 * Suffice to say: If this check is ON and something tries
