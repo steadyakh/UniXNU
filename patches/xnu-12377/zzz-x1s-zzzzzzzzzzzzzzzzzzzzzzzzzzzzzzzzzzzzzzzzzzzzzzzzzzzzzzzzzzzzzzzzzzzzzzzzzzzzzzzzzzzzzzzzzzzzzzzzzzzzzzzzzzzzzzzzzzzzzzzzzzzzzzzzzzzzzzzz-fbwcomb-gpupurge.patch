@@ -1,16 +1,23 @@
 diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
-index 4e0d117..ea13b71 100644
+index 4e0d117..71af024 100644
 --- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
 +++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
-@@ -1007,6 +1007,23 @@ IOMobileFramebuffer::start(IOService * provider)
+@@ -81,6 +81,8 @@ extern "C" uint32_t redwood_wake_boost_ms;          /* kern.redwood.wake_boost_m
+ extern "C" void redwood_dvfs_display(int on);     /* the screen-off power profile (redwood_exynos_acpm.c) */
+ extern "C" void loader_log_line(const char * line);
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++extern "C" uint64_t kvtophys(vm_offset_t addr);
+ 
+ /*
+  * The Exynos 990's display controller (y2s; Samsung's dpu30/cal_9830). The panel is a MIPI command-mode
+@@ -1007,6 +1009,21 @@ IOMobileFramebuffer::start(IOService * provider)
  	fPanelWidth = vinfo.v_width;
  	fPanelHeight = vinfo.v_height;
  	fRowBytes = vinfo.v_rowbytes;
 +	/* x1s: remap boot framebuffer as write-combining (vinfo.v_baseaddr is Device-nGnRnE -> ~400 ms/frame CPU scale) */
 +	{
-+		extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
-+		extern pmap_paddr_t kvtophys(vm_offset_t addr);
-+		pmap_paddr_t fb_pa = kvtophys((vm_offset_t) vinfo.v_baseaddr);
++		uint64_t fb_pa = kvtophys((vm_offset_t) vinfo.v_baseaddr);
 +		vm_size_t fb_sz = (vm_size_t) fRowBytes * fPanelHeight;
 +		int wcomb_on = 1;
 +		PE_parse_boot_argn("fb_wcomb", &wcomb_on, sizeof(wcomb_on));
