@@ -1,0 +1,239 @@
+diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+index 4e0d117..ea13b71 100644
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -1007,6 +1007,23 @@ IOMobileFramebuffer::start(IOService * provider)
+ 	fPanelWidth = vinfo.v_width;
+ 	fPanelHeight = vinfo.v_height;
+ 	fRowBytes = vinfo.v_rowbytes;
++	/* x1s: remap boot framebuffer as write-combining (vinfo.v_baseaddr is Device-nGnRnE -> ~400 ms/frame CPU scale) */
++	{
++		extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++		extern pmap_paddr_t kvtophys(vm_offset_t addr);
++		pmap_paddr_t fb_pa = kvtophys((vm_offset_t) vinfo.v_baseaddr);
++		vm_size_t fb_sz = (vm_size_t) fRowBytes * fPanelHeight;
++		int wcomb_on = 1;
++		PE_parse_boot_argn("fb_wcomb", &wcomb_on, sizeof(wcomb_on));
++		if (wcomb_on && fb_pa != 0 && fb_sz != 0) {
++			vm_offset_t wc = ml_io_map_wcomb((vm_offset_t) fb_pa, fb_sz);
++			if (wc != 0) {
++				fBase = (uint8_t *) wc;
++				IOLog("MiniIOMobileFramebuffer: remapped panel PA %#llx (%llu KB) as write-combining\n",
++				    (unsigned long long) fb_pa, (unsigned long long) (fb_sz >> 10));
++			}
++		}
++	}
+ 	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
+ 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
+ 	/*
+diff --git a/iokit/Kernel/hakios.gpu.cpp b/iokit/Kernel/hakios.gpu.cpp
+index 81db55b..d477332 100644
+--- a/iokit/Kernel/hakios.gpu.cpp
++++ b/iokit/Kernel/hakios.gpu.cpp
+@@ -466,6 +466,8 @@ struct gpu_buffer {
+ 	uint32_t                        seed;           /* the surface's when it was last pushed out of the cache, */
+ 	uint64_t                        pushed;         /* ... and when that was */
+ 	bool                            seen;           /* by the program: mapped, and from then on written by it */
++	bool                            purgeable;      /* Panfrost PANFROST_MADV_DONTNEED (cached by Mesa, safe to drop) */
++	bool                            purged;         /* pages dropped under memory pressure; handle stays reserved until GEM_CLOSE */
+ 	uint32_t                        fence;          /* the last submission that names it (0: none has) */
+ };
+ 
+@@ -531,6 +533,7 @@ class HakiosGPUUserClient : public IOUserClient
+ 	void freeBuffer(struct gpu_buffer * b);
+ 	bool keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags);
+ 	void dropKept(struct gpu_kept * k);
++	uint64_t purgeBuffers(void);
+ 	void reap(void);
+ 	IOReturn gemNew(struct msm_gem_new * request);
+ 	IOReturn surfaceBuffer(struct hakios_surface * request);
+@@ -587,12 +590,20 @@ HakiosGPUUserClient::freeBuffer(struct gpu_buffer * slot)
+ 	 * gpuWait() below lets go of the lock: take the buffer out of its handle first and work on a copy, so that
+ 	 * a second close of the same handle (or the client's closing) cannot free the same memory and address twice.
+ 	 */
++	if (slot->purged) {
++		slot->purged = false;
++		slot->purgeable = false;
++		fBufferCount--;
++		return;
++	}
+ 	struct gpu_buffer saved = *slot;
+ 	struct gpu_buffer * b = &saved;
+ 
+ 	slot->memory = NULL;
+ 	slot->surface = NULL;
+ 	slot->client = false;
++	slot->purgeable = false;
++	slot->purged = false;
+ 	fBufferCount--;
+ 	fBufferBytes -= b->size;
+ 
+@@ -677,7 +688,7 @@ HakiosGPUUserClient::clientClose(void)
+ 			gpuWait(gb->last(), 1000);
+ 		}
+ 		for (uint32_t i = 0; i < GPU_BUFFERS; i++) {
+-			if (fBuffers[i].memory != NULL) {
++			if (fBuffers[i].memory != NULL || fBuffers[i].purged) {
+ 				freeBuffer(&fBuffers[i]);
+ 			}
+ 		}
+@@ -732,7 +743,7 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
+ 	for (uint32_t n = 0; n < GPU_BUFFERS; n++) {
+ 		uint32_t i = (fNextBuffer + n) % GPU_BUFFERS;
+ 
+-		if (fBuffers[i].memory == NULL) {
++		if (fBuffers[i].memory == NULL && !fBuffers[i].purged) {
+ 			b = &fBuffers[i];
+ 			*handle = i + 1;
+ 			fNextBuffer = i + 1;
+@@ -761,6 +772,8 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
+ 	b->seed = 0;
+ 	b->pushed = 0;
+ 	b->seen = false;
++	b->purgeable = false;
++	b->purged = false;
+ 	b->fence = 0;
+ 	b->surface = NULL;
+ 	b->client = false;
+@@ -785,6 +798,43 @@ HakiosGPUUserClient::dropKept(struct gpu_kept * k)
+ 	fKeptBytes -= k->size;
+ }
+ 
++/* x1s (from ios-b1lte B1L-0258): With gGPULock held, drop idle Panfrost DONTNEED buffers to free wired RAM. */
++uint64_t
++HakiosGPUUserClient::purgeBuffers(void)
++{
++	uint64_t freed = 0;
++	uint32_t count = 0;
++
++	for (uint32_t i = 0; i < GPU_BUFFERS; i++) {
++		struct gpu_buffer * b = &fBuffers[i];
++		if (b->memory == NULL || !b->purgeable || b->purged || b->surface != NULL || b->client) {
++			continue;
++		}
++		if (b->fence != 0 && gb->ready() && !gb->done(b->fence)) {
++			continue;
++		}
++		if (gb->ready()) {
++			gb->unmap(b->address, b->size);
++			gb->address_free(b->address, b->size);
++		}
++		b->memory->release();
++		b->memory = NULL;
++		b->kernel = NULL;
++		b->purged = true;
++		fBufferBytes -= b->size;
++		freed += b->size;
++		count++;
++	}
++	if (count > 0) {
++		static uint32_t said;
++		if (said < 32) {
++			said++;
++			IOLog("HakiosGPU: purged %u DONTNEED buffers (%llu MB)\n", count, freed >> 20);
++		}
++	}
++	return freed;
++}
++
+ /* With the lock held, the GPU done with the buffer: kept if it is worth it (those kept longest make way). */
+ bool
+ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags)
+@@ -851,7 +901,7 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
+ 	for (uint32_t n = 0; found != NULL && n < GPU_BUFFERS; n++) {
+ 		uint32_t h = (fNextBuffer + n) % GPU_BUFFERS;
+ 
+-		if (fBuffers[h].memory == NULL) {
++		if (fBuffers[h].memory == NULL && !fBuffers[h].purged) {
+ 			b = &fBuffers[h];
+ 			bzero(b, sizeof(*b));
+ 			b->memory = found->memory;
+@@ -877,20 +927,31 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
+ 	/* (the memory comes zeroed, and making it write-combined pushes the zeroes out of the cache) */
+ 	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
+ 	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
+-	if (memory == NULL && fKeptBytes > 0) {
+-		/* x1s: flush cached/kept GPU buffers under memory pressure (often 40-77 MB wired) and retry once */
+-		uint64_t freed_mb = fKeptBytes >> 20;
++	if (memory == NULL) {
++		/* x1s: flush cached/kept GPU buffers AND purge idle Panfrost DONTNEED buffers under memory pressure, then retry once */
++		uint64_t freed_kept = 0, freed_purged = 0;
+ 		IOLockLock(gGPULock);
+-		for (uint32_t i = 0; i < GPU_KEPT; i++) {
+-			if (fKept[i].memory != NULL) {
+-				dropKept(&fKept[i]);
++		if (fKeptBytes > 0) {
++			freed_kept = fKeptBytes;
++			for (uint32_t i = 0; i < GPU_KEPT; i++) {
++				if (fKept[i].memory != NULL) {
++					dropKept(&fKept[i]);
++				}
+ 			}
+ 		}
++		freed_purged = purgeBuffers();
+ 		IOLockUnlock(gGPULock);
+-		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
+-		    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
+-		if (memory != NULL) {
+-			IOLog("HakiosGPU: reclaimed %llu MB kept buffers for a %llu-byte allocation\n", freed_mb, size);
++		if (freed_kept > 0 || freed_purged > 0) {
++			memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
++			    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
++			if (memory != NULL) {
++				static uint32_t rs;
++				if (rs < 32) {
++					rs++;
++					IOLog("HakiosGPU: reclaimed %llu MB kept + %llu MB purged for a %llu-byte allocation\n",
++					    freed_kept >> 20, freed_purged >> 20, size);
++				}
++			}
+ 		}
+ 	}
+ 	if (memory == NULL) {
+@@ -1436,9 +1497,26 @@ HakiosGPUUserClient::panfrostRequest(uint32_t selector, void * request)
+ 		IOLockUnlock(gGPULock);
+ 		break;
+ 	}
+-	case kPanfrostMadvise:
+-		((struct panfrost_madvise *) request)->retained = 1;
++	case kPanfrostMadvise: {
++		struct panfrost_madvise * r = (struct panfrost_madvise *) request;
++
++		IOLockLock(gGPULock);
++		if (r->handle >= 1 && r->handle <= GPU_BUFFERS) {
++			struct gpu_buffer * slot = &fBuffers[r->handle - 1];
++			if (slot->purged) {
++				r->retained = 0;
++			} else if (slot->memory != NULL) {
++				slot->purgeable = (r->madv == 1); /* PANFROST_MADV_DONTNEED = 1, WILLNEED = 0 */
++				r->retained = 1;
++			} else {
++				r->retained = 0;
++			}
++		} else {
++			r->retained = 0;
++		}
++		IOLockUnlock(gGPULock);
+ 		break;
++	}
+ 	case kPanfrostSetLabelBo:
+ 		break;
+ 	default:
+@@ -1606,12 +1684,12 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
+ 		break;
+ 	case kDrmGemClose:
+ 		IOLockLock(gGPULock);
+-		b = buffer(r.close.handle);
+-		if (b == NULL) {
+-			ret = kIOReturnBadArgument;
+-		} else {
+-			freeBuffer(b);
++		if (r.close.handle >= 1 && r.close.handle <= GPU_BUFFERS &&
++		    (fBuffers[r.close.handle - 1].memory != NULL || fBuffers[r.close.handle - 1].purged)) {
++			freeBuffer(&fBuffers[r.close.handle - 1]);
+ 			reap();
++		} else {
++			ret = kIOReturnBadArgument;
+ 		}
+ 		IOLockUnlock(gGPULock);
+ 		break;
