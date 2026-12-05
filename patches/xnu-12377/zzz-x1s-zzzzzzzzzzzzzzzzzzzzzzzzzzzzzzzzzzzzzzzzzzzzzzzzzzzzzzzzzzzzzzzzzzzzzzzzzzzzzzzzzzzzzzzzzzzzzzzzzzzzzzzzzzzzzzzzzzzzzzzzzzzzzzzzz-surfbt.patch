@@ -1,0 +1,69 @@
+diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
+index 95167a6..d022aca 100644
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -1729,6 +1729,10 @@ IOSurfaceRootUserClient::methodLookupFromPort(IOExternalMethodArguments * args)
+ 			char procname[32] = "?";
+ 
+ 			proc_selfname(procname, sizeof(procname));
++			if (said <= 4) {
++				extern "C" void x1s_user_backtrace_tag(const char *tag);
++				x1s_user_backtrace_tag("surface lookup from port");
++			}
+ 			traceLine("MiniIOSurface: %s[%d] looked up a surface from port %#llx: %s\n", procname, proc_selfpid(),
+ 			    args->scalarInput[0], ret != kIOReturnSuccess ? "no object behind the port" : obj ? "not a surface's port" :
+ 			    "no surface");
+@@ -1814,6 +1818,10 @@ IOSurfaceRootUserClient::methodCreatePort(IOExternalMethodArguments * args)
+ 			char procname[32] = "?";
+ 
+ 			proc_selfname(procname, sizeof(procname));
++			if (s->info.width >= 1000 && said <= 24) {
++				extern "C" void x1s_user_backtrace_tag(const char *tag);
++				x1s_user_backtrace_tag("surface port made");
++			}
+ 			IOLog("MiniIOSurface: %s[%d] port for surface %u (%ux%u, options %#llx): %#x%s", procname, proc_selfpid(), s->sid,
+ 			    s->info.width, s->info.height, args->scalarInputCount > 1 ? args->scalarInput[1] : 0ULL, name, "\n");
+ 		}
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index bdc8bbc..3893977 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -972,6 +972,38 @@ x1s_user_backtrace(const char *name, int pid, int sig)
+ 	printf("%s\n", buf);
+ }
+ 
++/* x1s: the current thread's user frame-pointer chain with a tag, for kernel code that wants to know who asked (no rate limit) */
++void x1s_user_backtrace_tag(const char *tag);
++void
++x1s_user_backtrace_tag(const char *tag)
++{
++	thread_t thread = current_thread();
++	task_t task = current_task();
++	struct arm_saved_state *st = get_user_regs(thread);
++	char buf[480];
++	int n;
++
++	if (st == NULL || task == kernel_task) {
++		return;
++	}
++	uint64_t fp = get_saved_state_fp(st);
++	uint64_t slide = task->shared_region ? (uint64_t)task->shared_region->sr_slide : 0;
++	n = snprintf(buf, sizeof(buf), "x1s tbt: %s slide 0x%llx pc 0x%llx lr 0x%llx fr", tag, slide,
++	    (unsigned long long)get_saved_state_pc(st), (unsigned long long)get_saved_state_lr(st));
++	for (int i = 0; i < 20 && fp != 0 && n > 0 && n < (int)sizeof(buf) - 24; i++) {
++		uint64_t fr[2];
++		if (copyin((user_addr_t)fp, fr, sizeof(fr)) != 0) {
++			break;
++		}
++		n += snprintf(buf + n, sizeof(buf) - n, " %llx", (unsigned long long)(fr[1] & 0x0000007fffffffffULL));
++		if (fr[0] <= fp) {
++			break;
++		}
++		fp = fr[0];
++	}
++	printf("%s\n", buf);
++}
++
+ /*
+  * x1s: boot-arg x1s_sample=name: every x1s_ps seconds (bsd/kern/kern_proc.c) each thread of the processes so named,
+  * as "x1s smp:" lines -- the user pc, lr and frame-pointer chain, read out of the task's own map, plus the shared
