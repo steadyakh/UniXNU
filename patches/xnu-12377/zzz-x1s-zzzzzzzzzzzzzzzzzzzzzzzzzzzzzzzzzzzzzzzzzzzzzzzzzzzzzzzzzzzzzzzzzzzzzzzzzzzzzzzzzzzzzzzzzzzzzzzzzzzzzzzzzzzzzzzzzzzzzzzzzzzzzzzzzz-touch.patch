@@ -879,7 +879,7 @@ index 0000000..d2383bf
 +	}
 +}
 diff --git a/bsd/dev/x1s_gpu_glue.c b/bsd/dev/x1s_gpu_glue.c
-index 62ba4ea..5570ae8 100644
+index 62ba4ea..61df480 100644
 --- a/bsd/dev/x1s_gpu_glue.c
 +++ b/bsd/dev/x1s_gpu_glue.c
 @@ -94,13 +94,12 @@ hakios_exynos_acpm_list(void)
@@ -900,6 +900,12 @@ index 62ba4ea..5570ae8 100644
  {
  }
  
+@@ -127,3 +126,5 @@ void hakios_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t b
+ }
+ void hakios_gpu_report(__unused const char *why) {}
+ void hakios_gpu_stop(void) {}
++void hakios_adreno_stop(void);
++void hakios_adreno_stop(void) {}     /* hakios.input.c's held-buttons exit; no Adreno here */
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
 index da3bf91..90311e1 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
