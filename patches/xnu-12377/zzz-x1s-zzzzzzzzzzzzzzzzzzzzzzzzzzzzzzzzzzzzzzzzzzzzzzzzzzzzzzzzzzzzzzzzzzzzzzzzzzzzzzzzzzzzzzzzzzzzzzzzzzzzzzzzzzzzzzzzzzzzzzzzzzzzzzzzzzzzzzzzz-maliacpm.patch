@@ -1,0 +1,39 @@
+diff --git a/bsd/dev/x1s_gpu_glue.c b/bsd/dev/x1s_gpu_glue.c
+index 7e1aa0f..1dc75a0 100644
+--- a/bsd/dev/x1s_gpu_glue.c
++++ b/bsd/dev/x1s_gpu_glue.c
+@@ -75,11 +75,20 @@ loader_return(void)
+ {
+ }
+ 
++static int (*x1s_acpm_fn)(uint32_t channel, uint32_t cmd[4]);
++
++void x1s_acpm_register(int (*fn)(uint32_t channel, uint32_t cmd[4]));
++void
++x1s_acpm_register(int (*fn)(uint32_t channel, uint32_t cmd[4]))
++{
++	x1s_acpm_fn = fn;
++}
++
+ int hakios_exynos_acpm(uint32_t channel, uint32_t cmd[4]);
+ int
+-hakios_exynos_acpm(__unused uint32_t channel, __unused uint32_t cmd[4])
++hakios_exynos_acpm(uint32_t channel, uint32_t cmd[4])
+ {
+-	return ENODEV;
++	return x1s_acpm_fn != NULL ? x1s_acpm_fn(channel, cmd) : ENODEV;
+ }
+ 
+ void hakios_exynos_acpm_show(uint32_t channel);
+diff --git a/config/Private.arm64.exports b/config/Private.arm64.exports
+index 529574e..340c04a 100644
+--- a/config/Private.arm64.exports
++++ b/config/Private.arm64.exports
+@@ -85,6 +85,7 @@ _ml_page_protection_type
+ _ml_static_ptovirt
+ _ml_static_vtop
+ _x1s_heat_report
++_x1s_acpm_register
+ _ml_static_mfree
+ _ml_update_cluster_wfe_recommendation
+ _mach_bridge_recv_timestamps
