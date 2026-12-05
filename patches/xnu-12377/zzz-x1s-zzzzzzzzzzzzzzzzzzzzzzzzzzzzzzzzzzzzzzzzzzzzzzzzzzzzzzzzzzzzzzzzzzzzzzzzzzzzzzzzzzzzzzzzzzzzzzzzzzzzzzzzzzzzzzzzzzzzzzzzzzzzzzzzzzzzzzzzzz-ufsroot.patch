@@ -26,7 +26,7 @@ index d1f09f9..03b2e23 100644
  }
 diff --git a/bsd/dev/redwood_ufs.c b/bsd/dev/redwood_ufs.c
 new file mode 100644
-index 0000000..343c857
+index 0000000..6415263
 --- /dev/null
 +++ b/bsd/dev/redwood_ufs.c
 @@ -0,0 +1,2391 @@
@@ -289,7 +289,7 @@ index 0000000..343c857
 +static uint64_t ufs_write_first = UFS_WRITE_FIRST, ufs_write_end = ~0ULL;
 +static uint64_t ufs_write_verify_failed;
 +
-+SYSCTL_DECL(_kern_redwood);
++SYSCTL_NODE(_kern, OID_AUTO, redwood, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "redwood");
 +SYSCTL_QUAD(_kern_redwood, OID_AUTO, ufs_requests, CTLFLAG_RD | CTLFLAG_LOCKED, &ufs_requests,
 +    "requests the phone's storage has answered through the loader");
 +SYSCTL_QUAD(_kern_redwood, OID_AUTO, ufs_errors, CTLFLAG_RD | CTLFLAG_LOCKED, &ufs_errors,
