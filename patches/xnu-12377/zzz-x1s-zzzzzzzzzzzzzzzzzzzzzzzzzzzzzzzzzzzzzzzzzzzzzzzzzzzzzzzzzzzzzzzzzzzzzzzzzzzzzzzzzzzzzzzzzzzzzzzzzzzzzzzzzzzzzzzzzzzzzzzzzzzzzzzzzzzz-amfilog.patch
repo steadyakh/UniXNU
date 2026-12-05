@@ -1,0 +1,31 @@
+diff --git a/bsd/kern/kern_minimac.c b/bsd/kern/kern_minimac.c
+index d58fce4..f9c774b 100644
+--- a/bsd/kern/kern_minimac.c
++++ b/bsd/kern/kern_minimac.c
+@@ -127,8 +127,26 @@ miniamfi_policy_syscall(__unused struct proc *p, int call, user_addr_t arg)
+ 		return 0;
+ 	}
+ 	if (call != AMFI_SYSCALL_CHECK_DYLD_POLICY) {
++		/* x1s 5 Dec: which AMFI requests iOS 27 makes that are not answered (injected libraries never ran) */
++		static uint64_t said[4];
++		if (call >= 0 && call < 256 && !(said[call / 64] & (1ULL << (call % 64)))) {
++			char name[32] = "?";
++
++			said[call / 64] |= 1ULL << (call % 64);
++			proc_selfname(name, sizeof(name));
++			printf("miniamfi: request %#x from %s not answered (ENOPOLICY)\n", call, name);
++		}
+ 		return ENOPOLICY;               /* what user space got before there was a handler */
+ 	}
++	{
++		static unsigned said_dyld;
++		if (said_dyld++ < 6) {
++			char name[32] = "?";
++
++			proc_selfname(name, sizeof(name));
++			printf("miniamfi: dyld policy asked by %s: all allowed\n", name);
++		}
++	}
+ 	error = copyin(arg, &args, sizeof(args));
+ 	if (error == 0) {
+ 		error = copyout(&flags, args.output_flags, sizeof(flags));
