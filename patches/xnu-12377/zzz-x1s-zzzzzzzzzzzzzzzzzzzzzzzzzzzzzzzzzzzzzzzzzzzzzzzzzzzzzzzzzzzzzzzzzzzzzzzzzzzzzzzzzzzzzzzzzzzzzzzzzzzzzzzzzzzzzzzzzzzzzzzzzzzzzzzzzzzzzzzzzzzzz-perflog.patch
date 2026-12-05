@@ -1,0 +1,61 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 6d4dcf0..2dcf9ab 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -384,6 +384,34 @@ unix_syscall(
+ 		 * boot-arg x1s_sysnames=a,b,c: failing system calls of processes whose name starts with one of
+ 		 * these, with the path for the common path calls (first 600 lines).
+ 		 */
++		/*
++		 * Always on (no boot-arg, 6 Dec): the speed lines of any process - RedwoodMetal's 5 s report
++		 * ("PERF perf: 5 s"), shader compiles ("RWA LAZY", "RWA TIME") and our own userland markers ("x1s-ul:")
++		 * - written with write() to stdout/stderr, at most 3000. The boot line has no room for x1s_sysnames
++		 * since the UFS root.
++		 */
++		static int x1s_perf_lines;
++		if ((code == 4 || code == 397) && (uthread->uu_arg[0] == 2 || uthread->uu_arg[0] == 1) &&
++		    x1s_perf_lines < 3000 && uthread->uu_arg[2] >= 8) {
++			char ptext[300];
++			size_t pwant = (size_t)uthread->uu_arg[2];
++			if (pwant > sizeof(ptext) - 1) {
++				pwant = sizeof(ptext) - 1;
++			}
++			if (copyin((user_addr_t)uthread->uu_arg[1], ptext, pwant) == 0) {
++				ptext[pwant] = 0;
++				if (strnstr(ptext, "x1s-ul:", sizeof(ptext)) || strnstr(ptext, "PERF perf: 5 s", sizeof(ptext)) ||
++				    strnstr(ptext, "RWA LAZY", sizeof(ptext)) || strnstr(ptext, "RWA TIME", sizeof(ptext))) {
++					for (size_t i = 0; i < pwant; i++) {
++						if (ptext[i] == '\n' || ptext[i] == '\r') {
++							ptext[i] = ' ';
++						}
++					}
++					x1s_perf_lines++;
++					printf("x1s ul: %s[%d] %s\n", proc->p_comm, pid, ptext);
++				}
++			}
++		}
+ 		static char x1s_names[64];
+ 		static int x1s_names_state;     /* 0 not read, 1 none, 2 some */
+ 		static int x1s_names_lines;
+diff --git a/bsd/dev/hakios.mali.c b/bsd/dev/hakios.mali.c
+index e0f9eb2..29a358f 100644
+--- a/bsd/dev/hakios.mali.c
++++ b/bsd/dev/hakios.mali.c
+@@ -1570,7 +1570,7 @@ extern void HakiosGPUStartMali(void);
+  * governor is "interactive". This one, every 32 ms, from how long the GPU worked (k_worked_abs):
+  *   busy 25% or more  -> straight to the top (mali_gov_max, default 800000)
+  *   between           -> as it is
+- *   under 10% for 300 ms -> mali_gov_min (default 260000, S-BOOT's; 156000 for the coolest idle)
++ *   under 10% for 1000 ms (300 before 6 Dec: dipped to 260 MHz between slow frames) -> mali_gov_min (default 260000, S-BOOT's; 156000 for the coolest idle)
+  * The clock is asked of the APM as Samsung's cal_dfs_set_rate does: channel 5 (acpm_dvfs), {10 (g3d_cmu_cal_id
+  * 0xb04000a & 0xffff), kHz, FREQ_REQ 0, 0}; the APM sets the PLL and the voltage. Every change is checked by reading
+  * the G3D PLL back. Heat: above mali_gov_hot (default 52 C) on the GPU's zone the top is 572 MHz; the kernel's heat
+@@ -1648,7 +1648,7 @@ gov_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+ 		gov_idle_ms = 0;
+ 	} else if (pct < 10) {
+ 		gov_idle_ms += GOV_TICK_MS;
+-		if (gov_idle_ms >= 300) {
++		if (gov_idle_ms >= 1000) {
+ 			want = gov_min;
+ 		}
+ 	} else {
