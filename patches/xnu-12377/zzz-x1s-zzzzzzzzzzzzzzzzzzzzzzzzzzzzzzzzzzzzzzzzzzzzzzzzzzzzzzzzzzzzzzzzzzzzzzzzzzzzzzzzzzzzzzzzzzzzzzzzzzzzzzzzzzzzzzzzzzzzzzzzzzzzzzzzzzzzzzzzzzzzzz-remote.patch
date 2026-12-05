@@ -1,0 +1,189 @@
+diff --git a/bsd/dev/arm/x1s_usb.c b/bsd/dev/arm/x1s_usb.c
+index 36a7867..971b167 100644
+--- a/bsd/dev/arm/x1s_usb.c
++++ b/bsd/dev/arm/x1s_usb.c
+@@ -136,6 +136,7 @@ ud_sleep_ms(unsigned ms)
+ #define USB2_SUSPHY     (1u << 6)
+ #define USB3_SUSPHY     (1u << 17)
+ 
++extern void hakios_remote_line(const char *line);      /* hakios.input.c: a command from the PC */
+ static volatile int ud_report = 1;      /* print failing commands only during the start, never while streaming */
+ 
+ static int
+@@ -362,7 +363,27 @@ ud_event(uint32_t ev)
+ 		return;
+ 	}
+ 	if (ep == EP_RX) {
+-		if (type == 1) {                /* a host write: dropped (commands come later), re-arm */
++		if (type == 1) {                /* a host write: its lines go to hakios_remote_line (6 Dec), re-arm */
++			volatile uint32_t *t = (volatile uint32_t *)(ud.dma + UD_TRB_RX);
++			ud_sync(UD_TRB_RX, 16);
++			uint32_t left = t[2] & 0xffffff;
++			uint32_t got = left <= 512 ? 512 - left : 0;
++			ud_sync(UD_RX, 512);
++			const volatile char *p = (const volatile char *)(ud.dma + UD_RX);
++			static char line[64];
++			static unsigned len;
++			for (uint32_t i = 0; i < got; i++) {
++				char ch = p[i];
++				if (ch == '\n' || ch == '\r') {
++					if (len) {
++						line[len] = 0;
++						hakios_remote_line(line);
++						len = 0;
++					}
++				} else if (len < sizeof(line) - 1 && ch >= ' ' && ch < 127) {
++					line[len++] = ch;
++				}
++			}
+ 			ud_start_trb(EP_RX, UD_TRB_RX, UD_RX, 512, TRBCTL_NORMAL);
+ 		}
+ 		return;
+diff --git a/bsd/dev/hakios.input.c b/bsd/dev/hakios.input.c
+index 03b2e23..ca029d5 100644
+--- a/bsd/dev/hakios.input.c
++++ b/bsd/dev/hakios.input.c
+@@ -331,3 +331,143 @@ hakios_input_init(void)
+ 		redwood_ufs_init(); /* x1s: read-only UFS storage (ufs=2 ufs_native=1) */
+ 	}
+ }
++
++/*
++ * x1s, 6 Dec: touches and buttons from the PC, over the USB serial line that carries the live log (x1s_usb.c hands
++ * every line the PC writes to hakios_remote_line). The owner asked for Claude to be able to swipe and tap during
++ * tests. Positions are per mille of the screen (0..1000, 0 = left/top). One command a line:
++ *   tap X Y                       a finger down and up
++ *   swipe X1 Y1 X2 Y2 [MS]        a finger moved from one point to the other in MS ms (default 300)
++ *   up | left | right | down      ready-made swipes: up from the bottom edge (unlock, go home), page left/right, pull down
++ *   key home|lock|volup|voldown   a button pressed for 100 ms
++ * Each command is logged as "x1s remote: ...". The fingers go the same way as the screen's (touch_post).
++ */
++#define REMOTE_LINES    16
++static char remote_q[REMOTE_LINES][64];
++static unsigned remote_head, remote_tail;
++static lck_grp_t *remote_grp;
++static lck_mtx_t *remote_lock;
++static thread_call_t remote_call;
++
++static uint32_t
++remote_pos(int v)
++{
++	v = v < 0 ? 0 : (v > 1000 ? 1000 : v);
++	return (uint32_t)((v * 65535) / 1000);
++}
++
++static void
++remote_swipe(int x1, int y1, int x2, int y2, int ms)
++{
++	int steps = ms / 8;
++
++	steps = steps < 4 ? 4 : (steps > 120 ? 120 : steps);
++	touch_post(HAKIOS_TOUCH_DOWN, 0, remote_pos(x1), remote_pos(y1), false);
++	for (int i = 1; i <= steps; i++) {
++		delay(ms * 1000 / steps);
++		touch_post(HAKIOS_TOUCH_MOVE, 0, remote_pos(x1 + (x2 - x1) * i / steps), remote_pos(y1 + (y2 - y1) * i / steps),
++		    false);
++	}
++	touch_post(HAKIOS_TOUCH_UP, 0, remote_pos(x2), remote_pos(y2), false);
++}
++
++static int
++remote_ints(const char *s, int *v, int max)
++{
++	int n = 0;
++
++	while (*s && n < max) {
++		while (*s == ' ') {
++			s++;
++		}
++		if (!*s) {
++			break;
++		}
++		int sign = 1, val = 0, any = 0;
++		if (*s == '-') {
++			sign = -1;
++			s++;
++		}
++		while (*s >= '0' && *s <= '9') {
++			val = val * 10 + (*s++ - '0');
++			any = 1;
++		}
++		if (!any) {
++			break;
++		}
++		v[n++] = sign * val;
++	}
++	return n;
++}
++
++static void
++remote_run(const char *c)
++{
++	int v[5];
++	int n;
++
++	printf("x1s remote: %s\n", c);
++	if (strncmp(c, "tap ", 4) == 0 && remote_ints(c + 4, v, 2) == 2) {
++		touch_post(HAKIOS_TOUCH_DOWN, 0, remote_pos(v[0]), remote_pos(v[1]), false);
++		delay(60 * 1000);
++		touch_post(HAKIOS_TOUCH_UP, 0, remote_pos(v[0]), remote_pos(v[1]), false);
++	} else if (strncmp(c, "swipe ", 6) == 0 && (n = remote_ints(c + 6, v, 5)) >= 4) {
++		remote_swipe(v[0], v[1], v[2], v[3], n == 5 ? (v[4] < 50 ? 50 : (v[4] > 3000 ? 3000 : v[4])) : 300);
++	} else if (strcmp(c, "up") == 0) {
++		remote_swipe(500, 999, 500, 450, 300);
++	} else if (strcmp(c, "left") == 0) {
++		remote_swipe(850, 500, 150, 500, 250);
++	} else if (strcmp(c, "right") == 0) {
++		remote_swipe(150, 500, 850, 500, 250);
++	} else if (strcmp(c, "down") == 0) {
++		remote_swipe(500, 300, 500, 700, 300);
++	} else if (strncmp(c, "key ", 4) == 0) {
++		uint32_t b = strcmp(c + 4, "home") == 0 ? HAKIOS_BUTTON_HOME : strcmp(c + 4, "lock") == 0 ? HAKIOS_BUTTON_LOCK :
++		    strcmp(c + 4, "volup") == 0 ? HAKIOS_BUTTON_VOLUME_UP : strcmp(c + 4, "voldown") == 0 ? HAKIOS_BUTTON_VOLUME_DOWN : 0;
++		if (b) {
++			touch_post(HAKIOS_BUTTON_DOWN, b, 0, 0, false);
++			delay(100 * 1000);
++			touch_post(HAKIOS_BUTTON_UP, b, 0, 0, false);
++		} else {
++			printf("x1s remote: no such key\n");
++		}
++	} else {
++		printf("x1s remote: not understood (tap X Y | swipe X1 Y1 X2 Y2 [MS] | up | left | right | down | key K)\n");
++	}
++}
++
++static void
++remote_work(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	char c[64];
++
++	for (;;) {
++		lck_mtx_lock(remote_lock);
++		if (remote_head == remote_tail) {
++			lck_mtx_unlock(remote_lock);
++			return;
++		}
++		strlcpy(c, remote_q[remote_head++ % REMOTE_LINES], sizeof(c));
++		lck_mtx_unlock(remote_lock);
++		remote_run(c);
++	}
++}
++
++/* from x1s_usb.c's thread: one line the PC wrote, without its end of line */
++void hakios_remote_line(const char *line);
++void
++hakios_remote_line(const char *line)
++{
++	if (remote_lock == NULL) {
++		remote_grp = lck_grp_alloc_init("x1s-remote", LCK_GRP_ATTR_NULL);
++		remote_lock = lck_mtx_alloc_init(remote_grp, LCK_ATTR_NULL);
++		remote_call = thread_call_allocate_with_options(remote_work, NULL, THREAD_CALL_PRIORITY_USER,
++		    THREAD_CALL_OPTIONS_ONCE);
++	}
++	lck_mtx_lock(remote_lock);
++	if (remote_tail - remote_head < REMOTE_LINES) {
++		strlcpy(remote_q[remote_tail++ % REMOTE_LINES], line, sizeof(remote_q[0]));
++	}
++	lck_mtx_unlock(remote_lock);
++	thread_call_enter(remote_call);
++}
