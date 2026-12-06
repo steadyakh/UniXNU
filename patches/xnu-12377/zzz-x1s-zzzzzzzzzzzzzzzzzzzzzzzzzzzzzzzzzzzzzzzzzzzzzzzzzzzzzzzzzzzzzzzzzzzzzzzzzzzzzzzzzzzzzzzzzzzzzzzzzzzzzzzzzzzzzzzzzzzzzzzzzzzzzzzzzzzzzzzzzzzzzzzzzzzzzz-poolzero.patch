@@ -1,0 +1,21 @@
+diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
+index d4a4dd7..0f9feca 100644
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -832,7 +832,15 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
+ 			s->memory = md;
+ 			s->poolMap = map;
+ 			s->poolSlot = slot;
+-			bzero((void *) map->getVirtualAddress(), (size_t) PAGE_SIZE + alloc);   /* (a new surface is all zeroes) */
++			/* (a new surface is all zeroes) -- by plain stores, not bzero: t282 panicked here. On xnu-12377 a
++			 * write-combined mapping of memory outside XNU's is DEVICE memory (posted, combined), and bzero's DC ZVA
++			 * faults on device memory (y2sios' older kernel mapped it Normal non-cacheable) */
++			{
++				volatile uint64_t *z = (volatile uint64_t *) map->getVirtualAddress();
++				for (size_t k = 0; k < ((size_t) PAGE_SIZE + alloc) / sizeof(uint64_t); k++) {
++					z[k] = 0;
++				}
++			}
+ 		} else {
+ 			OSSafeReleaseNULL(md);
+ 			poolGive(slot);
