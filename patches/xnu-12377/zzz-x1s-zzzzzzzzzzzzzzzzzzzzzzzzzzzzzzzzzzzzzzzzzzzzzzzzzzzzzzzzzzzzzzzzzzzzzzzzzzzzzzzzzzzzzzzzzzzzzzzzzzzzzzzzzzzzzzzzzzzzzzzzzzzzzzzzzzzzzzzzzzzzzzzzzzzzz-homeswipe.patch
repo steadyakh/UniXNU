@@ -1,0 +1,19 @@
+diff --git a/iokit/Kernel/arm/hid/B2LHID.cpp b/iokit/Kernel/arm/hid/B2LHID.cpp
+index 68c036b..dd30b75 100644
+--- a/iokit/Kernel/arm/hid/B2LHID.cpp
++++ b/iokit/Kernel/arm/hid/B2LHID.cpp
+@@ -372,11 +372,12 @@ OSDefineMetaClassAndStructors(B2LHIDTouch, IOHIDEventService);
+  * (_UIEventHIDTouchEdgeTypeForHIDEvent) and SpringBoard's home/app-switcher gesture needs it.
+  * Band: 3 % of the 0..4095 range (~90 px on the 3040 px panel).
+  */
+-#define B2L_EDGE_BAND 123
++#define B2L_EDGE_BAND 123
++#define B2L_EDGE_BAND_BOTTOM 330      /* x1s 6 Dec: 8% for the home swipe; 123 (3%) missed swipes that began higher (t285: y=3655) */
+ static UInt32
+ b2l_touch_edge(int x, int y)
+ {
+-	if (y >= 4095 - B2L_EDGE_BAND) {
++	if (y >= 4095 - B2L_EDGE_BAND_BOTTOM) {
+ 		return kIOHIDDigitizerEventFromEdgeTip | kIOHIDDigitizerEventSwipeUp;
+ 	}
+ 	if (y <= B2L_EDGE_BAND) {
