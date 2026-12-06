@@ -1,0 +1,63 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 2dcf9ab..9aac6dd 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -392,7 +392,8 @@ unix_syscall(
+ 		 */
+ 		static int x1s_perf_lines;
+ 		if ((code == 4 || code == 397) && (uthread->uu_arg[0] == 2 || uthread->uu_arg[0] == 1) &&
+-		    x1s_perf_lines < 3000 && uthread->uu_arg[2] >= 8) {
++		    x1s_perf_lines < 3000 && uthread->uu_arg[2] >= 8 &&
++		    strncmp(proc->p_comm, "cameracapture", 13) != 0) {   /* t279: its endless shader compiles used up the budget */
+ 			char ptext[300];
+ 			size_t pwant = (size_t)uthread->uu_arg[2];
+ 			if (pwant > sizeof(ptext) - 1) {
+diff --git a/bsd/dev/hakios.mali.c b/bsd/dev/hakios.mali.c
+index 29a358f..4b452af 100644
+--- a/bsd/dev/hakios.mali.c
++++ b/bsd/dev/hakios.mali.c
+@@ -1452,6 +1452,8 @@ hakios_mali_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_
+ }
+ 
+ /* a job onto the GPU now (k_lock held, the GPU idle) */
++static void gov_job_boost(void);
++
+ static void
+ k_start(int slot, uint64_t jc, uint32_t fence)
+ {
+@@ -1466,6 +1468,7 @@ k_start(int slot, uint64_t jc, uint32_t fence)
+ 	k_busy_since = mach_absolute_time();
+ 	k_jobs++;
+ 	P(JS(slot) + JS_COMMAND_NEXT, JS_COMMAND_START);
++	gov_job_boost();
+ }
+ 
+ /* the next queued job onto the GPU, if it is idle (k_lock held) */
+@@ -1694,6 +1697,27 @@ gov_touch(void)
+ 	}
+ }
+ 
++/*
++ * t279 (6 Dec): the busy share is only counted when a finished job is noticed, so frames that waited 200+ ms for the
++ * GPU still read as idle and the clock fell back to 260 MHz every 1-2 s (407 s at 260, 3 s at 800). A job sent to the
++ * GPU now holds the top clock for 500 ms, like a touch does (the heat cap above mali_gov_hot still applies).
++ */
++static void
++gov_job_boost(void)
++{
++	uint64_t hold;
++
++	if (gov_boost_call == NULL) {
++		return;                 /* mali_gov=0: no governor */
++	}
++	nanoseconds_to_absolutetime(500 * NSEC_PER_MSEC, &hold);
++	gov_boost_until = mach_absolute_time() + hold;
++	gov_idle_ms = 0;
++	if (gov_level != gov_max) {
++		thread_call_enter(gov_boost_call);
++	}
++}
++
+ /* every minute: how long at each clock (mali_gov=1) */
+ static thread_call_t gov_report_call;
+ 
