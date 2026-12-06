@@ -1,0 +1,68 @@
+diff --git a/bsd/dev/redwood_ufs.c b/bsd/dev/redwood_ufs.c
+index 68761e7..b9cc808 100644
+--- a/bsd/dev/redwood_ufs.c
++++ b/bsd/dev/redwood_ufs.c
+@@ -2045,7 +2045,7 @@ ufs_var_publish(uint64_t first_block, uint64_t blocks)
+ 	ufs_var_size = blocks * 4096;
+ 	ufs_var_on = true;
+ 	(void)devfs_make_node(makedev(bmaj, 0), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "ufs_var");
+-	(void)devfs_make_node(makedev(cmaj, 0), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "rufs_var");
++	(void)devfs_make_node(makedev(cmaj, 0), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0666, "rufs_var"); /* 6 Dec: the shader cache (backboardd runs as mobile) */
+ 	ufs_log("ufs: var: /dev/ufs_var and /dev/rufs_var are userdata blocks %llu..%llu (%llu MB)\n", first_block,
+ 	    first_block + blocks, (blocks * 4096) >> 20);
+ }
+diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
+index 1ef8caa..70ca4aa 100644
+--- a/pexpert/gen/bootargs.c
++++ b/pexpert/gen/bootargs.c
+@@ -188,13 +188,37 @@ gotit:
+ 	return arg_found;
+ }
+ 
++/*
++ * x1s (Galaxy S20, iOS 27), 6 Dec: the loader's boot line has room for about 175 characters of our own, and it was
++ * full. These are the settings every test used; one given on the boot line wins over its default here, and
++ * x1s_nodefaults=1 there turns them all off. ufs_write/ufs_win: the shader cache's 256 MB in the unused end of
++ * userdata (owner's OK, 6 Dec), the only blocks of the storage that take writes.
++ */
++static char x1s_default_args[] =
++    "metal=2 metal_profile=1 mali=3 mali_keep=1 mali_cycle=2 mali_gov=1 cpu_gov=1 sec_ts=1 fbscale=2 "
++    "vm_compression_limit=65536 fb_threads=6 ufs_write=1 ufs_win=27000000:65536";
++
++static boolean_t
++x1s_defaults_on(void)
++{
++	static int on = -1;
++	if (on < 0) {
++		int v = 0;
++		on = !(PE_parse_boot_argn_internal(PE_boot_args(), "x1s_nodefaults", &v, sizeof(v), FALSE) && v);
++	}
++	return on;
++}
++
+ boolean_t
+ PE_parse_boot_argn(
+ 	const char      *arg_string,
+ 	void            *arg_ptr,
+ 	int                     max_len)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE);
++	if (PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE)) {
++		return TRUE;
++	}
++	return x1s_defaults_on() && PE_parse_boot_argn_internal(x1s_default_args, arg_string, arg_ptr, max_len, FALSE);
+ }
+ 
+ boolean_t
+@@ -214,7 +238,10 @@ PE_parse_boot_arg_str(
+ 	char            *arg_ptr,
+ 	int                     strlen)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE);
++	if (PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE)) {
++		return TRUE;
++	}
++	return x1s_defaults_on() && PE_parse_boot_argn_internal(x1s_default_args, arg_string, arg_ptr, strlen, TRUE);
+ }
+ 
+ #if defined(CONFIG_XNUPOST)
