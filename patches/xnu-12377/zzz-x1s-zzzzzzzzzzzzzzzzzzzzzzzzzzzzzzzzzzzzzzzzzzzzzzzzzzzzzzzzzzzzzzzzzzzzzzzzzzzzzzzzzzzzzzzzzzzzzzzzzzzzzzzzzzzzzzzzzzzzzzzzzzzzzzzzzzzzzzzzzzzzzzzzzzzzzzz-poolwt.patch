@@ -1,0 +1,42 @@
+diff --git a/iokit/Kernel/MiniIOSurface.cpp b/iokit/Kernel/MiniIOSurface.cpp
+index 0f9feca..7ba2b2e 100644
+--- a/iokit/Kernel/MiniIOSurface.cpp
++++ b/iokit/Kernel/MiniIOSurface.cpp
+@@ -178,7 +178,9 @@ surfaceContiguous(IOMemoryDescriptor * memory)
+  * XNU's own memory is there (vm_page_find_contiguous scanned one page and found nothing: every
+  * kIOMemoryPhysicallyContiguous surface below 4 GB was refused, 25 October). Slots of a size that
+  * holds a full-screen frame and its page of state. Memory outside XNU's is device memory unless
+- * said otherwise: every mapping of it is made write-combined (here, IOSurfaceRootUserClient::
++ * said otherwise. t289 (6 Dec): on xnu-12377 write-combined memory that is not XNU's DRAM is DEVICE memory (pmap.c
++ * VM_WIMG_WCOMB, !is_dram_addr), and backboardd died of SIGBUS on it (bzero's DC ZVA): every mapping of it is now
++ * write-through, which stays Normal memory (VM_WIMG_WTHRU) (here, IOSurfaceRootUserClient::
+  * addRef, RedwoodMali's clientMemoryForType).
+  */
+ #define POOL_SLOT               (14u << 20)
+@@ -306,7 +308,7 @@ redwood_camera_dma_get(uint64_t bytes, uint64_t *phys, void **virt)
+ 	IOMemoryDescriptor *md = slot >= 0 && address + bytes <= (1ULL << 32) ?
+ 	    IOMemoryDescriptor::withPhysicalAddress(address, bytes, kIODirectionInOut) : NULL;
+ 	IOMemoryMap *map = md ? md->createMappingInTask(kernel_task, 0,
+-	    kIOMapAnywhere | kIOMapWriteCombineCache) : NULL;
++	    kIOMapAnywhere | kIOMapWriteThruCache) : NULL;
+ 	if (!map) {
+ 		OSSafeReleaseNULL(md);
+ 		poolGive(slot);
+@@ -826,7 +828,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
+ 		int slot = poolTake((uint64_t) PAGE_SIZE + alloc, &phys);
+ 		IOMemoryDescriptor * md = slot >= 0 ? IOMemoryDescriptor::withPhysicalAddress(phys, (IOByteCount) PAGE_SIZE + alloc,
+ 		    kIODirectionInOut) : NULL;
+-		IOMemoryMap * map = md != NULL ? md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache) : NULL;
++		IOMemoryMap * map = md != NULL ? md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteThruCache) : NULL;
+ 
+ 		if (map != NULL) {
+ 			s->memory = md;
+@@ -1273,7 +1275,7 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
+ 		fRefs = refs;
+ 		fRefCapacity = capacity;
+ 	}
+-	map = surface->memory->createMappingInTask(fTask, 0, kIOMapAnywhere | (surface->poolSlot >= 0 ? kIOMapWriteCombineCache : 0));
++	map = surface->memory->createMappingInTask(fTask, 0, kIOMapAnywhere | (surface->poolSlot >= 0 ? kIOMapWriteThruCache : 0));   /* t289: WT, see poolMapMode */
+ 	if (map == NULL) {
+ 		IOLog("MiniIOSurface: cannot map surface %u (%u bytes) into the client\n", surface->sid, surface->info.allocSize);
+ 		return NULL;
