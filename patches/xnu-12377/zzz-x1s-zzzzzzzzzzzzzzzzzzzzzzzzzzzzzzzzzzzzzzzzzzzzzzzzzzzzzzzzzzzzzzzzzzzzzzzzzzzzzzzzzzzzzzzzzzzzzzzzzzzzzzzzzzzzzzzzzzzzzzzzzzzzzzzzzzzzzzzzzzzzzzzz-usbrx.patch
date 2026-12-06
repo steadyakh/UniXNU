@@ -1,0 +1,17 @@
+diff --git a/bsd/dev/arm/x1s_usb.c b/bsd/dev/arm/x1s_usb.c
+index 971b167..72dcc83 100644
+--- a/bsd/dev/arm/x1s_usb.c
++++ b/bsd/dev/arm/x1s_usb.c
+@@ -363,7 +363,11 @@ ud_event(uint32_t ev)
+ 		return;
+ 	}
+ 	if (ep == EP_RX) {
+-		if (type == 1) {                /* a host write: its lines go to hakios_remote_line (6 Dec), re-arm */
++		static unsigned rx_said;
++		if (rx_said++ < 12) {
++			printf("x1s usb rx: event 0x%08x (type %u status %u)\n", ev, type, status);
++		}
++		if (type == 1 || type == 2) {   /* a host write: its lines go to hakios_remote_line (6 Dec), re-arm */
+ 			volatile uint32_t *t = (volatile uint32_t *)(ud.dma + UD_TRB_RX);
+ 			ud_sync(UD_TRB_RX, 16);
+ 			uint32_t left = t[2] & 0xffffff;
