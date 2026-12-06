@@ -1,0 +1,84 @@
+diff --git a/bsd/dev/hakios.mali.c b/bsd/dev/hakios.mali.c
+index 4b452af..92f3e28 100644
+--- a/bsd/dev/hakios.mali.c
++++ b/bsd/dev/hakios.mali.c
+@@ -178,6 +178,32 @@ say(const char *format, ...)
+ #define AS_TRANSCFG_PTW_NON_CACHEABLE   (1u << 24)      /* the table walk reads memory, not the GPU's L2 */
+ /* every one of the eight memory kinds: inner and outer non-cacheable (panfrost's mair_to_memattr for device memory) */
+ #define AS_MEMATTR_NON_CACHEABLE        0x4c4c4c4cu
++/*
++ * 6 Dec (t280): every GPU access was uncached; frames waited 80-300 ms for the GPU at 800 MHz. y2sios (S20+, the same
++ * Mali-G77 + Panfrost, metal-survey/y2sios redwood_mali.c, its 05-metal.md Runs 9-10): kbase's memattr 0x8d
++ * (write-back, write-allocate in the GPU's L2), the page-table walk cached too, and the PTEs inner shareable (without
++ * that the tiler read vertex positions still in a shader core's cache: triangles across the screen). Fragment jobs
++ * went from 14-21 ms (up to 573) to ~1 ms. Kept right with the CPU by each job's start/end cache flush (JS_CONFIG).
++ * Boot-arg mali_cached=0: uncached as before.
++ */
++#define AS_MEMATTR_WB_WRITE_ALLOC       0x8d8d8d8du
++#define AS_TRANSCFG_PTW_MEMATTR_WB      (2u << 24)
++#define AS_TRANSCFG_PTW_RA              (1u << 30)
++#define PTE_SH_INNER                    (3ull << 8)
++static int mali_cached_state = -1;
++static bool
++mali_cached(void)
++{
++	if (mali_cached_state < 0) {
++		uint32_t v = 1;
++		(void)PE_parse_boot_argn("mali_cached", &v, sizeof(v));
++		mali_cached_state = v != 0;
++	}
++	return mali_cached_state != 0;
++}
++#define MALI_TRANSCFG   (AS_TRANSCFG_ADRMODE_AARCH64_4K | 	(mali_cached() ? AS_TRANSCFG_PTW_MEMATTR_WB | AS_TRANSCFG_PTW_RA : AS_TRANSCFG_PTW_NON_CACHEABLE))
++#define MALI_MEMATTR    (mali_cached() ? AS_MEMATTR_WB_WRITE_ALLOC : AS_MEMATTR_NON_CACHEABLE)
++#define MALI_PTE_SH     (mali_cached() ? PTE_SH_INNER : 0ull)
+ 
+ /* an entry of the tables (kbase's mmu_mode_aarch64.c) */
+ #define PTE_TABLE               3ull            /* levels 0-2: the next table */
+@@ -974,17 +1000,17 @@ step_space(void)
+ 	l2[(GPU_VA >> 21) & 511] = ((tables_phys + 12288) & PTE_ADDRESS) | PTE_TABLE;
+ 	for (uint32_t i = 0; i < 4; i++) {
+ 		l3[((GPU_VA >> 12) & 511) + i] = ((page_phys + 4096 * i) & PTE_ADDRESS) | PTE_ACCESS_FLAG | PTE_ACCESS_RW |
+-		    PTE_NX | PTE_PAGE;          /* memory kind 0: non-cacheable */
++		    PTE_NX | PTE_PAGE | MALI_PTE_SH;    /* memory kind 0 (see MALI_MEMATTR) */
+ 	}
+ 	to_memory(tables, 16384);
+ 	to_memory(page, 16384);
+ 
+-	P(AS(0) + AS_TRANSCFG_LO, AS_TRANSCFG_ADRMODE_AARCH64_4K | AS_TRANSCFG_PTW_NON_CACHEABLE);
++	P(AS(0) + AS_TRANSCFG_LO, MALI_TRANSCFG);
+ 	P(AS(0) + AS_TRANSCFG_HI, 0);
+ 	P(AS(0) + AS_TRANSTAB_LO, (uint32_t)tables_phys);
+ 	P(AS(0) + AS_TRANSTAB_HI, (uint32_t)(tables_phys >> 32));
+-	P(AS(0) + AS_MEMATTR_LO, AS_MEMATTR_NON_CACHEABLE);
+-	P(AS(0) + AS_MEMATTR_HI, AS_MEMATTR_NON_CACHEABLE);
++	P(AS(0) + AS_MEMATTR_LO, MALI_MEMATTR);
++	P(AS(0) + AS_MEMATTR_HI, MALI_MEMATTR);
+ 	P(AS(0) + AS_COMMAND, AS_COMMAND_UPDATE);
+ 	if (!wait_for(AS(0) + AS_STATUS, 1, 0, 100)) {
+ 		say("mali: AS 0 still busy after its update (status %#x)\n", G(AS(0) + AS_STATUS));
+@@ -1192,12 +1218,12 @@ keep_space(void)
+ static bool
+ keep_space_again(void)
+ {
+-	P(AS(0) + AS_TRANSCFG_LO, AS_TRANSCFG_ADRMODE_AARCH64_4K | AS_TRANSCFG_PTW_NON_CACHEABLE);
++	P(AS(0) + AS_TRANSCFG_LO, MALI_TRANSCFG);
+ 	P(AS(0) + AS_TRANSCFG_HI, 0);
+ 	P(AS(0) + AS_TRANSTAB_LO, (uint32_t)k_l0_pa);
+ 	P(AS(0) + AS_TRANSTAB_HI, (uint32_t)(k_l0_pa >> 32));
+-	P(AS(0) + AS_MEMATTR_LO, AS_MEMATTR_NON_CACHEABLE);
+-	P(AS(0) + AS_MEMATTR_HI, AS_MEMATTR_NON_CACHEABLE);
++	P(AS(0) + AS_MEMATTR_LO, MALI_MEMATTR);
++	P(AS(0) + AS_MEMATTR_HI, MALI_MEMATTR);
+ 	P(AS(0) + AS_COMMAND, AS_COMMAND_UPDATE);
+ 	if (!wait_for(AS(0) + AS_STATUS, 1, 0, 100)) {
+ 		return false;
+@@ -1372,7 +1398,7 @@ hakios_mali_gpu_map(uint64_t address, uint64_t phys, bool read_only)
+ 		to_memory((vm_offset_t)&k_l2[address >> 30][(address >> 21) & 511], 8);
+ 	}
+ 	l3[(address >> 12) & 511] = (phys & PTE_ADDRESS) | PTE_ACCESS_FLAG | (read_only ? 3ull << 6 : PTE_ACCESS_RW) |
+-	    PTE_PAGE;               /* memory kind 0 (non-cacheable); executable */
++	    PTE_PAGE | MALI_PTE_SH; /* memory kind 0 (see MALI_MEMATTR); executable */
+ 	to_memory((vm_offset_t)&l3[(address >> 12) & 511], 8);
+ 	return true;
+ }
