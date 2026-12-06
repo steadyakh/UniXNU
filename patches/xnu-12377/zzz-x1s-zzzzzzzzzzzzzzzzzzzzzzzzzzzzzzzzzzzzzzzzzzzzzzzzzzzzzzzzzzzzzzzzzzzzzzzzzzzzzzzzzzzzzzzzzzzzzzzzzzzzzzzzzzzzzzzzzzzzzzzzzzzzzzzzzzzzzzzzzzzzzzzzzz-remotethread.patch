@@ -1,0 +1,70 @@
+diff --git a/bsd/dev/hakios.input.c b/bsd/dev/hakios.input.c
+index ca029d5..c190264 100644
+--- a/bsd/dev/hakios.input.c
++++ b/bsd/dev/hakios.input.c
+@@ -4,6 +4,8 @@
+ #include <kern/clock.h>
+ #include <kern/locks.h>
+ #include <kern/thread_call.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
+ #include <libkern/libkern.h>
+ #include <miscfs/devfs/devfs.h>
+ #include <sys/conf.h>
+@@ -347,7 +349,6 @@ static char remote_q[REMOTE_LINES][64];
+ static unsigned remote_head, remote_tail;
+ static lck_grp_t *remote_grp;
+ static lck_mtx_t *remote_lock;
+-static thread_call_t remote_call;
+ 
+ static uint32_t
+ remote_pos(int v)
+@@ -436,20 +437,21 @@ remote_run(const char *c)
+ 	}
+ }
+ 
++/* t273: the thread_call version never ran; a kernel thread of its own sleeps on the queue instead (6 Dec) */
+ static void
+-remote_work(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
++remote_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+ 	char c[64];
+ 
++	lck_mtx_lock(remote_lock);
+ 	for (;;) {
+-		lck_mtx_lock(remote_lock);
+-		if (remote_head == remote_tail) {
+-			lck_mtx_unlock(remote_lock);
+-			return;
++		while (remote_head == remote_tail) {
++			(void)lck_mtx_sleep(remote_lock, LCK_SLEEP_DEFAULT, (event_t)&remote_head, THREAD_UNINT);
+ 		}
+ 		strlcpy(c, remote_q[remote_head++ % REMOTE_LINES], sizeof(c));
+ 		lck_mtx_unlock(remote_lock);
+ 		remote_run(c);
++		lck_mtx_lock(remote_lock);
+ 	}
+ }
+ 
+@@ -461,13 +463,18 @@ hakios_remote_line(const char *line)
+ 	if (remote_lock == NULL) {
+ 		remote_grp = lck_grp_alloc_init("x1s-remote", LCK_GRP_ATTR_NULL);
+ 		remote_lock = lck_mtx_alloc_init(remote_grp, LCK_ATTR_NULL);
+-		remote_call = thread_call_allocate_with_options(remote_work, NULL, THREAD_CALL_PRIORITY_USER,
+-		    THREAD_CALL_OPTIONS_ONCE);
++		thread_t th;
++		if (kernel_thread_start(remote_thread, NULL, &th) == KERN_SUCCESS) {
++			thread_deallocate(th);
++		} else {
++			printf("x1s remote: no worker thread\n");
++		}
+ 	}
++	printf("x1s remote: line \"%s\"\n", line);
+ 	lck_mtx_lock(remote_lock);
+ 	if (remote_tail - remote_head < REMOTE_LINES) {
+ 		strlcpy(remote_q[remote_tail++ % REMOTE_LINES], line, sizeof(remote_q[0]));
+ 	}
+ 	lck_mtx_unlock(remote_lock);
+-	thread_call_enter(remote_call);
++	thread_wakeup((event_t)&remote_head);
+ }
