@@ -1,0 +1,15 @@
+diff --git a/bsd/dev/arm/x1s_usb.c b/bsd/dev/arm/x1s_usb.c
+index 72dcc83..91c16eb 100644
+--- a/bsd/dev/arm/x1s_usb.c
++++ b/bsd/dev/arm/x1s_usb.c
+@@ -374,6 +374,10 @@ ud_event(uint32_t ev)
+ 			uint32_t got = left <= 512 ? 512 - left : 0;
+ 			ud_sync(UD_RX, 512);
+ 			const volatile char *p = (const volatile char *)(ud.dma + UD_RX);
++			if (rx_said < 12) {
++				printf("x1s usb rx: trb size 0x%08x ctl 0x%08x, %u bytes: %02x %02x %02x %02x %02x %02x\n", t[2], t[3], got,
++				    (uint8_t)p[0], (uint8_t)p[1], (uint8_t)p[2], (uint8_t)p[3], (uint8_t)p[4], (uint8_t)p[5]);
++			}
+ 			static char line[64];
+ 			static unsigned len;
+ 			for (uint32_t i = 0; i < got; i++) {
